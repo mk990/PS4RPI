@@ -392,7 +392,6 @@ static bool request_bool_opt(struct request* req, const char* name, bool* out) {
 static bool install_pieces(sb_Stream* s, char** piece_urls, size_t piece_count, int ssl_verify) {
 	char tmp_name[32];
 	char ref_pkg_json_path[1024];
-	char param_sfo_path[1024];
 	char icon0_png_path[1024];
 	struct sfo* sfo = NULL;
 	struct sfo_entry* sfo_entry;
@@ -417,7 +416,6 @@ static bool install_pieces(sb_Stream* s, char** piece_urls, size_t piece_count, 
 	assert(piece_count > 0);
 
 	memset(ref_pkg_json_path, 0, sizeof(ref_pkg_json_path));
-	memset(param_sfo_path, 0, sizeof(param_sfo_path));
 	memset(icon0_png_path, 0, sizeof(icon0_png_path));
 
 	if (!get_language_id(&lang_id)) {
@@ -427,11 +425,15 @@ static bool install_pieces(sb_Stream* s, char** piece_urls, size_t piece_count, 
 	snprintf(tmp_name, sizeof(tmp_name), "tmp_%" PRIxMAX, (uintmax_t)(s->init_time) ^ (uint32_t)(uintptr_t)s);
 
 	snprintf(ref_pkg_json_path, sizeof(ref_pkg_json_path), "%s/%s.json", s_work_dir, tmp_name);
-	snprintf(param_sfo_path, sizeof(param_sfo_path), "%s/%s.sfo", s_work_dir, tmp_name);
 	snprintf(icon0_png_path, sizeof(icon0_png_path), "%s/%s.png", s_work_dir, tmp_name);
 
+	sfo = sfo_alloc();
+	if (!sfo) {
+		THROW_ERROR("Unable to allocate system file object for package '%s'.", piece_urls[0]);
+	}
+
 	memset(error_buf, 0, sizeof(error_buf));
-	if (!pkg_setup_prerequisites(piece_urls, piece_count, ref_pkg_json_path, param_sfo_path, icon0_png_path, &content_type, &package_size, &is_patch, &has_icon, error_buf, sizeof(error_buf), ssl_verify)) {
+	if (!pkg_setup_prerequisites(piece_urls, piece_count, ref_pkg_json_path, sfo, icon0_png_path, &content_type, &package_size, &is_patch, &has_icon, error_buf, sizeof(error_buf), ssl_verify)) {
 		rtrim(error_buf);
 		if (*error_buf != '\0')
 			THROW_ERROR("Unable to set up prerequisites for package '%s': %s", piece_urls[0], error_buf);
@@ -448,14 +450,6 @@ static bool install_pieces(sb_Stream* s, char** piece_urls, size_t piece_count, 
 			package_type = NULL;
 			THROW_ERROR("Unsupported content type for package '%s'.", piece_urls[0]);
 			break;
-	}
-
-	sfo = sfo_alloc();
-	if (!sfo) {
-		THROW_ERROR("Unable to allocate system file object for package '%s'.", piece_urls[0]);
-	}
-	if (!sfo_load_from_file(sfo, param_sfo_path)) {
-		THROW_ERROR("Unable to load system file object for package '%s'.", piece_urls[0]);
 	}
 
 	snprintf(title_entry_key, sizeof(title_entry_key), "TITLE_%02d", lang_id);
@@ -501,9 +495,7 @@ static bool install_pieces(sb_Stream* s, char** piece_urls, size_t piece_count, 
 		kick_error_json(s, ret);
 	}
 
-	/* The reference JSON and icon stay behind for BGFT to fetch over /static/;
-	   only the param.sfo has served its purpose. */
-	unlink(param_sfo_path);
+	/* The reference JSON and icon stay behind for BGFT to fetch over /static/. */
 
 	sfo_free(sfo);
 
@@ -512,9 +504,6 @@ static bool install_pieces(sb_Stream* s, char** piece_urls, size_t piece_count, 
 err:
 	if (strlen(ref_pkg_json_path) > 0) {
 		unlink(ref_pkg_json_path);
-	}
-	if (strlen(param_sfo_path) > 0) {
-		unlink(param_sfo_path);
 	}
 	if (strlen(icon0_png_path) > 0) {
 		unlink(icon0_png_path);

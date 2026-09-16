@@ -22,10 +22,9 @@ CC=${CC:-clang}
 # sandbird has local lifecycle/parser changes, so it must be checked too.
 vendored='tiny-json.c'
 
-# module.c and installer.c are thin wrappers over SDK calls whose struct
-# layouts would have to be mirrored exactly; a wrong guess here would fail CI
-# for a source file that is actually fine. They are covered by the real build.
-skip="$vendored module.c installer.c"
+# module.c uses SDK module layouts; it is covered by the real build.
+# installer.c uses the local, size-checked BGFT ABI and is also tested on host.
+skip="$vendored module.c"
 
 warnings="-Wall -Wextra
   -Wno-unused-parameter

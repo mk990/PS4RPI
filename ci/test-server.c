@@ -1,7 +1,18 @@
 /* Run the actual server implementation on host sockets under ASan/UBSan. */
 #include <assert.h>
 #include <stdatomic.h>
+#include <sys/stat.h>
+static int file_stat(int fd, struct stat* info);
+#define fstat file_stat
 #include "../RPI/sandbird.c"
+#undef fstat
+
+/* The bundled PS4 SDK reads st_blocks (8) where it expects st_size. */
+static int file_stat(int fd, struct stat* info) {
+    int result = fstat(fd, info);
+    if (result == 0) info->st_size = 8;
+    return result;
+}
 
 static atomic_int requests, closed, handler_entered;
 static int fail_socket;
@@ -95,6 +106,46 @@ static void request(sb_Server* server, const char* message, int expected) {
     assert(atomic_load(&requests) == before + expected);
 }
 
+static void request_file(sb_Server* server, size_t size) {
+    char path[] = "/tmp/ps4rpi-static.XXXXXX";
+    int file = mkstemp(path);
+    assert(file >= 0);
+    unsigned char* expected = malloc(size ? size : 1);
+    assert(expected);
+    for (size_t i = 0; i < size; ++i) expected[i] = (unsigned char)i;
+    assert(write(file, expected, size) == (ssize_t)size);
+    close(file);
+    file_path = path;
+    int fd = connect_client(server);
+    const char* message = "GET /file HTTP/1.1\r\n\r\n";
+    assert(send(fd, message, strlen(message), MSG_NOSIGNAL) > 0);
+    assert(sb_poll_server(server) == SB_RES_OK);
+    char* response = calloc(size + 4096, 1);
+    assert(response);
+    size_t received = 0;
+    for (;;) {
+        ssize_t n = recv(fd, response + received, size + 4095 - received, 0);
+        assert(n >= 0);
+        if (!n) break;
+        received += n;
+        assert(received < size + 4095);
+    }
+    char length_header[64];
+    snprintf(length_header, sizeof(length_header), "Content-Length: %zu\r\n", size);
+    assert(strstr(response, length_header));
+    char* body = strstr(response, "\r\n\r\n");
+    assert(body);
+    body += 4;
+    assert(received - (size_t)(body - response) == size);
+    assert(memcmp(body, expected, size) == 0);
+    free(response);
+    free(expected);
+    close(fd);
+    drain(server);
+    unlink(path);
+    file_path = NULL;
+}
+
 int main(void) {
     alarm(30);
     sb_close_server(NULL);
@@ -116,6 +167,10 @@ int main(void) {
     invalid.host = "127.0.0.1";
     invalid.port = port;
     assert(!sb_new_server(&invalid)); /* Bind failure must be safe to clean up. */
+
+    request_file(server, 331); /* Manifest, with a bogus 8-byte stat size. */
+    request_file(server, 20000); /* Icon spanning multiple read buffers. */
+    request_file(server, 0);
 
     request(server, "GET / HTTP/1.1\r\n\r\n", 1);
     request(server, "POST / HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}", 1);

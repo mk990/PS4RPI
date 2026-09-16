@@ -246,7 +246,7 @@ err:
 			PKG_THROW_ERROR(format, ##__VA_ARGS__); \
 	} while (0)
 
-bool pkg_setup_prerequisites(char** piece_urls, size_t piece_count, const char* ref_pkg_json_path, const char* param_sfo_path, const char* icon0_png_path, enum pkg_content_type* content_type, uint64_t* package_size, bool* is_patch, bool* has_icon, char* error_buf, size_t error_buf_size, int ssl_verify) {
+bool pkg_setup_prerequisites(char** piece_urls, size_t piece_count, const char* ref_pkg_json_path, struct sfo* param_sfo, const char* icon0_png_path, enum pkg_content_type* content_type, uint64_t* package_size, bool* is_patch, bool* has_icon, char* error_buf, size_t error_buf_size, int ssl_verify) {
 	static const uint8_t magic[] = { '\x7F', 'C', 'N', 'T' };
 	struct pkg_header* hdr;
 	struct pkg_table_entry* entries;
@@ -283,8 +283,8 @@ bool pkg_setup_prerequisites(char** piece_urls, size_t piece_count, const char* 
 		PKG_THROW_ERROR("Empty reference package json file path specified.\n");
 		goto err;
 	}
-	if (!param_sfo_path || strlen(param_sfo_path) == 0) {
-		PKG_THROW_ERROR("Empty param.sfo file path specified.\n");
+	if (!param_sfo) {
+		PKG_THROW_ERROR("No param.sfo output specified.\n");
 		goto err;
 	}
 	if (!icon0_png_path || strlen(icon0_png_path) == 0) {
@@ -293,7 +293,6 @@ bool pkg_setup_prerequisites(char** piece_urls, size_t piece_count, const char* 
 	}
 
 	unlink(ref_pkg_json_path);
-	unlink(param_sfo_path);
 	unlink(icon0_png_path);
 
 	//printf("Downloading package header: %s\n", piece_urls[0]);
@@ -378,10 +377,10 @@ next:;
 		PKG_THROW_ERROR("%s size mismatch for '%s'.\n", "param.sfo", piece_urls[0]);
 		goto err;
 	}
-	/* Catch a host that served the wrong bytes here, where the package is still
-	   named, rather than letting it surface as an unexplained parse failure. */
-	if (param_sfo_size < SFO_MAGIC_SIZE || memcmp(param_sfo_data, SFO_MAGIC, SFO_MAGIC_SIZE) != 0) {
-		PKG_THROW_ERROR("Invalid %s contents for '%s'.\n", "param.sfo", piece_urls[0]);
+	/* The downloaded SFO is already bounded and complete. Parse it here instead
+	   of writing and reopening a temporary file on the console. */
+	if (!sfo_load_from_memory(param_sfo, param_sfo_data, param_sfo_dl_size)) {
+		PKG_THROW_ERROR("Invalid or incomplete param.sfo metadata for '%s'.\n", piece_urls[0]);
 		goto err;
 	}
 
@@ -447,10 +446,6 @@ next:;
 		goto err_file_close;
 	}
 
-	if (!write_file_trunc(param_sfo_path, param_sfo_data, param_sfo_size, NULL, S_IRUSR | S_IWUSR)) {
-		PKG_THROW_ERROR("Unable to write %s file for '%s'.\n", "param.sfo", piece_urls[0]);
-		goto err_file_close;
-	}
 	if (icon0_png_offset > 0 && icon0_png_size > 0) {
 		if (!write_file_trunc(icon0_png_path, icon0_png_data, icon0_png_size, NULL, S_IRUSR | S_IWUSR)) {
 			PKG_THROW_ERROR("Unable to write %s file for '%s'.\n", "icon0.png", piece_urls[0]);
@@ -481,7 +476,6 @@ err_file_close:
 
 	if (!status) {
 		unlink(icon0_png_path);
-		unlink(param_sfo_path);
 		unlink(ref_pkg_json_path);
 	}
 

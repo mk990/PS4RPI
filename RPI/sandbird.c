@@ -611,6 +611,7 @@ int sb_send_file(sb_Stream *st, const char *filename) {
   int err;
   char buf[32];
   struct stat stbuf;
+  off_t file_size;
   int fd = -1;
   if (st->state > STATE_SENDING_HEADER) {
     return SB_EBADSTATE;
@@ -624,7 +625,15 @@ int sb_send_file(sb_Stream *st, const char *filename) {
     err = SB_EBADRESULT;
     goto fail;
   }
-  snprintf(buf, sizeof(buf), "%" PRIuMAX, (uintmax_t)stbuf.st_size);
+  /* The bundled OpenOrbis stat layout misreads st_size as the block count.
+     Obtain the byte length from this open file and rewind before streaming.
+     A short Content-Length makes BGFT parse only a prefix of the manifest. */
+  file_size = lseek(fd, 0, SEEK_END);
+  if (file_size < 0 || lseek(fd, 0, SEEK_SET) != 0) {
+    err = SB_EBADRESULT;
+    goto fail;
+  }
+  snprintf(buf, sizeof(buf), "%" PRIuMAX, (uintmax_t)file_size);
   err = sb_send_header(st, "Content-Length", buf);
   if (err) goto fail;
   err = sb_stream_finalize_header(st);

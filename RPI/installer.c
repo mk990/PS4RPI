@@ -1,13 +1,12 @@
 #include "installer.h"
 #include "pkg.h"
 #include "util.h"
-#include "module.h"
 #include "KPutil.h"
 
 #include <orbis/libkernel.h>
 #include <orbis/UserService.h>
 #include <orbis/AppInstUtil.h>
-#include <orbis/Bgft.h>
+#include "bgft_abi.h"
 #include <sys/param.h>
 
 #define _NDBG 
@@ -362,7 +361,6 @@ void bgft_fini(void) {
 bool bgft_download_register_package_task(const char* content_id, const char* content_url, const char* content_name, const char* icon_path, const char* package_type, const char* package_sub_type, unsigned long package_size, bool is_patch, int* out_task_id, int* error)
 {
 	OrbisBgftDownloadParam params;
-	OrbisBgftDownloadRegisterErrorInfo error_info;
 	OrbisBgftTaskId task_id;
 	struct pkg_content_info content_info;
 	int user_id;
@@ -396,8 +394,6 @@ bool bgft_download_register_package_task(const char* content_id, const char* con
 		EPRINTF("sceUserServiceGetForegroundUser failed: 0x%08X\n", ret);
 		goto err;
 	}
-
-	memset(&error_info, 0, sizeof(error_info));
 
 	memset(&params, 0, sizeof(params));
 	{
