@@ -42,6 +42,8 @@ struct sb_Server {
   time_t max_lifetime;        /* Maximum time a stream can exist */
   size_t max_request_size;    /* Maximum request size in bytes */
   pthread_mutex_t stream_mtx; /* Mutex to lock stream access */
+  pthread_cond_t streams_closed;
+  size_t active_streams;      /* Includes workers still doing cleanup */
 };
 
 struct sb_Stream {

@@ -19,7 +19,8 @@ stubs="$root/ci/stubs"
 CC=${CC:-clang}
 
 # Upstream code we do not police.
-vendored='sandbird.c tiny-json.c'
+# sandbird has local lifecycle/parser changes, so it must be checked too.
+vendored='tiny-json.c'
 
 # module.c and installer.c are thin wrappers over SDK calls whose struct
 # layouts would have to be mirrored exactly; a wrong guess here would fail CI

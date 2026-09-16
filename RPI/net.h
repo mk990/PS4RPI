@@ -359,3 +359,5 @@ int net_get_mem_id(void);
 void net_fini(void);
 
 int net_get_ipv4(char* buf, size_t buf_size);
+/* Call after net_init with a buffer of at least 16 bytes. */
+void net_wait_ipv4(char* buf, size_t buf_size);

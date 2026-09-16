@@ -19,6 +19,9 @@ jobs:
       - name: Parse sources with -Wall -Wextra
         run: ./ci/syntax-check.sh
 
+      - name: Run stability regressions with memory sanitizers
+        run: ./ci/runtime-check.sh
+
   build:
     name: Package build
     runs-on: ubuntu-latest

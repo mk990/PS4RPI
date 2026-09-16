@@ -47,7 +47,7 @@ error:
 	return NULL;
 }
 
-void sfo_free(struct sfo* sfo) {
+static void sfo_clear(struct sfo* sfo) {
 	struct sfo_entry* entry;
 	struct sfo_entry* tmp;
 
@@ -67,6 +67,10 @@ void sfo_free(struct sfo* sfo) {
 		free(entry);
 	}
 
+}
+
+void sfo_free(struct sfo* sfo) {
+	sfo_clear(sfo);
 	free(sfo);
 }
 
@@ -91,6 +95,10 @@ bool sfo_load_from_file(struct sfo* sfo, const char* file_path) {
 	ret = fstat(fd, &stats);
 	if (ret < 0) {
 		EPRINTF("Unable to get file information.\n");
+		goto err;
+	}
+	if (stats.st_size < SIZEOF_SFO_HEADER || stats.st_size > SFO_MAX_SIZE) {
+		EPRINTF("Invalid SFO file size.\n");
 		goto err;
 	}
 	data_size = (size_t)stats.st_size;
@@ -131,95 +139,62 @@ err:
 }
 
 bool sfo_load_from_memory(struct sfo* sfo, const void* data, size_t data_size) {
-	struct sfo_header* hdr;
-	struct sfo_table_entry* entry_table;
-	struct sfo_table_entry* entry;
-	struct sfo_entry* entries = NULL;
-	struct sfo_entry* new_entry = NULL;
-	const char* key_table;
-	const uint8_t* value_table;
-	size_t entry_count, i;
-	bool status = false;
+	struct sfo_header hdr;
+	struct sfo_table_entry entry;
+	struct sfo parsed = {0};
+	const uint8_t* bytes = data;
+	size_t entry_count, key_offset, value_offset, allocated = 0;
 
-	assert(sfo != NULL);
-	assert(data != NULL);
+	if (!sfo || !data || data_size < sizeof(hdr) || data_size > SFO_MAX_SIZE) {
+		return false;
+	}
+	/* Copy fixed fields: callers need not provide naturally aligned memory. */
+	memcpy(&hdr, bytes, sizeof(hdr));
+	if (memcmp(hdr.magic, SFO_MAGIC, sizeof(hdr.magic)) != 0) goto err;
+	entry_count = LE32(hdr.entry_count);
+	key_offset = LE32(hdr.key_table_offset);
+	value_offset = LE32(hdr.value_table_offset);
+	if (entry_count > (data_size - sizeof(hdr)) / sizeof(entry) ||
+	    key_offset < sizeof(hdr) + entry_count * sizeof(entry) ||
+	    key_offset > value_offset || value_offset > data_size) goto err;
 
-	if (data_size < sizeof(*hdr)) {
-		EPRINTF("Insufficient data.\n");
-		goto err;
+	for (size_t i = 0; i < entry_count; ++i) {
+		memcpy(&entry, bytes + sizeof(hdr) + i * sizeof(entry), sizeof(entry));
+		size_t key = LE16(entry.key_offset);
+		size_t value = LE32(entry.value_offset);
+		size_t size = LE32(entry.size);
+		size_t area = LE32(entry.max_size);
+		enum sfo_value_format format = LE16(entry.format);
+		if (key >= value_offset - key_offset ||
+		    !memchr(bytes + key_offset + key, '\0', value_offset - key_offset - key) ||
+		    area < size || value > data_size - value_offset ||
+		    area > data_size - value_offset - value || area > data_size - allocated) goto err;
+		if (format == SFO_FORMAT_STRING &&
+		    (!size || !memchr(bytes + value_offset + value, '\0', size))) goto err;
+		if (format == SFO_FORMAT_UINT32 && size != sizeof(uint32_t)) goto err;
+
+		struct sfo_entry* item = calloc(1, sizeof(*item));
+		if (!item) goto err;
+		/* Link immediately, so every failure is covered by one cleanup path. */
+		DL_APPEND(parsed.entries, item);
+		item->format = format;
+		item->size = size;
+		item->area = area;
+		item->key = strdup((const char*)bytes + key_offset + key);
+		item->value = calloc(area ? area : 1, 1);
+		if (!item->key || !item->value) goto err;
+		memcpy(item->value, bytes + value_offset + value, size);
+		allocated += area;
 	}
 
-	hdr = (struct sfo_header*)data;
-	if (memcmp(hdr->magic, SFO_MAGIC, sizeof(hdr->magic)) != 0) {
-		EPRINTF("Invalid system file object format.\n");
-		goto err;
-	}
-
-	entry_table = (struct sfo_table_entry*)(data + sizeof(*hdr));
-	entry_count = LE32(hdr->entry_count);
-	if (data_size < sizeof(*hdr) + entry_count * sizeof(*entry_table)) {
-		EPRINTF("Insufficient data.\n");
-		goto err;
-	}
-
-	key_table = (const char*)data + LE32(hdr->key_table_offset);
-	value_table = (const uint8_t*)data + LE32(hdr->value_table_offset);
-
-	for (i = 0; i < entry_count; ++i) {
-		entry = entry_table + i;
-
-		new_entry = (struct sfo_entry*)malloc(sizeof(*new_entry));
-		if (!new_entry) {
-			EPRINTF("Unable to allocate memory for entry.\n");
-			goto err;
-		}
-		memset(new_entry, 0, sizeof(*new_entry));
-
-		new_entry->format = (enum sfo_value_format)LE16(entry->format);
-
-		new_entry->size = LE32(entry->size);
-		new_entry->area = LE32(entry->max_size);
-		if (new_entry->area < new_entry->size) {
-			EPRINTF("Unexpected entry sizes.\n");
-			goto err;
-		}
-
-		new_entry->key = strdup(key_table + LE16(entry->key_offset));
-		if (!new_entry->key) {
-			EPRINTF("Unable to allocate memory for entry key.\n");
-			goto err;
-		}
-
-		new_entry->value = (uint8_t*)malloc(new_entry->area);
-		if (!new_entry->value) {
-			EPRINTF("Unable to allocate memory for entry value.\n");
-			goto err;
-		}
-		memset(new_entry->value, 0, new_entry->area);
-		memcpy(new_entry->value, value_table + LE16(entry->value_offset), new_entry->size);
-
-		DL_APPEND(entries, new_entry);
-	}
-	new_entry = NULL;
-
-	sfo->entries = entries;
-
-	status = true;
+	sfo_clear(sfo);
+	sfo->entries = parsed.entries;
+	return true;
 
 err:
-	if (new_entry) {
-		if (new_entry->key) {
-			free(new_entry->key);
-		}
-
-		if (new_entry->value) {
-			free(new_entry->value);
-		}
-
-		free(new_entry);
-	}
-
-	return status;
+	sfo_clear(&parsed);
+	EPRINTF("Invalid or incomplete SFO metadata.\n");
+	return false;
 }
 
 struct sfo_entry* sfo_find_entry(struct sfo* sfo, const char* key) {

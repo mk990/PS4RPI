@@ -7,9 +7,24 @@ somewhere on your network, and it hands the transfer to the system's own
 background download service (BGFT), which installs the package as if it had
 come from the store.
 
-- Default port: **12801**
+- Default port: **12800**
 - Working directory: `/data`
 - The IP and port are shown in a notification when the app starts.
+
+If the console is offline or waiting for DHCP, RPI stays open and checks once
+per second until it has an IPv4 address. After startup it reports connection
+loss and recovery, and updates the address used for new installs. A local
+network is enough; internet access is not required. If the console's IP changes
+during an install, an existing BGFT task may still reference the old address
+and need to be submitted again.
+
+The server retries a failed listener every five seconds. It allows up to 32
+active connections, limits request headers to 16 KiB and whole requests to
+1 MiB, and closes clients after 30 seconds without socket activity. Clients
+have two minutes to submit a request; this does not limit BGFT download time.
+Install preparation and certificate settings share one slot: a competing
+request receives HTTP 503 and should retry. Progress polling and static files
+remain available while installation is being prepared.
 
 ## Building
 
@@ -97,9 +112,21 @@ unused labels, uninitialised locals and signature drift:
 ./ci/syntax-check.sh
 ```
 
-It is a lint, not a build — it knows nothing about the real SDK's struct
+This is a lint, not a build — it knows nothing about the real SDK's struct
 layouts, and `installer.c`/`module.c` are skipped for that reason. GitHub
 Actions runs it on every push.
+
+Run the host regression tests with AddressSanitizer and UndefinedBehaviorSanitizer:
+
+```bash
+./ci/runtime-check.sh
+```
+
+These cover offline/DHCP startup, address changes, listener failures, malformed
+HTTP, stalled clients, worker cleanup, and invalid package metadata. They use
+mocked console APIs and host sockets. Before a release, test on a PS4: launch
+with networking disabled, reconnect, disconnect during a request, reconnect
+with a changed address, and complete an install while polling its progress.
 
 ## API
 
@@ -288,21 +315,21 @@ unaffected either way.
 
 ```bash
 # Install a package and start downloading it
-curl -s -X POST http://192.168.1.20:12801/api/install \
+curl -s -X POST http://192.168.1.20:12800/api/install \
   -d '{"type":"direct","packages":["http://192.168.1.10/game.pkg"]}'
 # => { "status": "success", "task_id": 3, "title": "Some Game" }
 
-curl -s -X POST http://192.168.1.20:12801/api/start_task -d '{"task_id":3}'
+curl -s -X POST http://192.168.1.20:12800/api/start_task -d '{"task_id":3}'
 
 # Watch it
-curl -s -X POST http://192.168.1.20:12801/api/get_task_progress -d '{"task_id":3}'
+curl -s -X POST http://192.168.1.20:12800/api/get_task_progress -d '{"task_id":3}'
 
 # Install from a host with a self-signed certificate
-curl -s -X POST http://192.168.1.20:12801/api/install \
+curl -s -X POST http://192.168.1.20:12800/api/install \
   -d '{"type":"direct","packages":["https://nas.local/game.pkg"],"ssl_verify":false}'
 
 # The same request as a GET
-curl -s -G http://192.168.1.20:12801/api/is_exists \
+curl -s -G http://192.168.1.20:12800/api/is_exists \
   --data-urlencode 'data={"title_id":"CUSA00000"}'
 ```
 
@@ -328,7 +355,7 @@ curl -sI -H 'Range: bytes=0-15' http://192.168.1.10/game.pkg
 
 ## NOTES
 
-- The default port is 12801
+- The default port is 12800
 - Some freeBSD net functions where giving issue with printing debug info out, so i swapped these to the sceNet* versions as they seemed to work.
 - The server has no authentication and sends `Access-Control-Allow-Origin: *`.
   Anything that can reach the port can install and uninstall content, so keep it

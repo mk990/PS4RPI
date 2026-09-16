@@ -4,6 +4,7 @@
 
 #define SFO_MAGIC "\0PSF"
 #define SFO_MAGIC_SIZE 4
+#define SFO_MAX_SIZE (4 * 1024 * 1024)
 
 enum sfo_value_format {
 	SFO_FORMAT_STRING_SPECIAL = 0x4,

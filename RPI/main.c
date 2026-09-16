@@ -1,4 +1,4 @@
-﻿#include "installer.h"
+#include "installer.h"
 #include "net.h"
 #include "http.h"
 #include "server.h"
@@ -11,7 +11,7 @@
 #include <orbis/ShellUIUtil.h>
 #include <orbis/UserService.h>
 
-#define SERVER_PORT (12801)
+#define SERVER_PORT (12800)
 
 int sceUserMainThreadPriority = 700;
 
@@ -19,6 +19,7 @@ size_t sceUserMainThreadStackSize = 512 * 1024;
 size_t sceLibcHeapSize = 256 * 1024 * 1024;
 
 static bool s_modules_loaded = false;
+static bool s_user_service_initialized = false;
 
 static bool load_modules(void);
 static void unload_modules(void);
@@ -50,7 +51,7 @@ int(*jbc_set_cred)(const jbc_cred *ans);
 
 static bool s_jailbroken = false;
 
-static void jailbreak(void)
+static bool jailbreak(void)
 {
 	int32_t handle = sceKernelLoadStartModule("/app0/sce_module/libjbc.prx", 0, NULL, 0, NULL, NULL);
 	int ret;
@@ -59,8 +60,7 @@ static void jailbreak(void)
 
 	if (handle <= 0) {
 		KernelPrintOut("Failed to load libjbc\n");
-		sceSystemServiceLoadExec((char*)"exit", NULL);
-		return;
+		return false;
 	}
 
 	ret = sceKernelDlsym(handle, "jbc_get_cred", (void**)&jbc_get_cred);
@@ -74,15 +74,18 @@ static void jailbreak(void)
 
 	if (!jbc_get_cred || !jbc_jailbreak_cred || !jbc_set_cred) {
 		KernelPrintOut("libjbc is missing the expected exports\n");
-		sceSystemServiceLoadExec((char*)"exit", NULL);
-		return;
+		return false;
 	}
 
-	jbc_get_cred(&og);
-	jbc_jailbreak_cred(&jailbreak_cred);
-	jbc_set_cred(&jailbreak_cred);
+	if (jbc_get_cred(&og) != 0 ||
+	    jbc_jailbreak_cred(&jailbreak_cred) != 0 ||
+	    jbc_set_cred(&jailbreak_cred) != 0) {
+		EPRINTF("Unable to obtain jailbreak credentials.\n");
+		return false;
+	}
 
 	s_jailbroken = true;
+	return true;
 }
 
 /* Hand the original credentials back rather than leaving the process unjailed
@@ -95,104 +98,71 @@ static void unjailbreak(void)
 	}
 }
 
-int main(int argc, const char* const argv[]) 
+int main(int argc, const char* const argv[])
 {
-	char* work_dir;
+	const char* failure = "Unable to initialize RPI.";
 	char ip_address[16];
-	int ret;
+	bool start_failure_notified = false;
 
 	atexit(&cleanup);
 
-	jailbreak();
-
+	if (!jailbreak()) {
+		failure = "Unable to obtain jailbreak credentials.";
+		goto err;
+	}
 	if (!load_modules()) {
-		EPRINTF("Unable to load modules.\n");
+		failure = "Unable to load system modules.";
 		goto err;
 	}
-
-
-	//printf("Initializing user service...\n");
-	ret = sceUserServiceInitialize(NULL);
-	if (ret) {
-		EPRINTF("User service initialization failed.\n");
+	if (sceUserServiceInitialize(NULL) != 0) {
+		failure = "User service initialization failed.";
 		goto err;
 	}
+	s_user_service_initialized = true;
 
-	work_dir = "/data";
-	//printf("Working directory: %s\n", work_dir);
-
-	//printf("Initializing AppInstUtil...\n");
-	if (!app_inst_util_init()) {
-		EPRINTF("AppInstUtil initialization failed.\n");
-		goto err_user_service_terminate;
-	}
-
-	//printf("Initializing BGFT...\n");
-	if (!bgft_init()) {
-		EPRINTF("BGFT initialization failed.\n");
-		goto err_appinstutil_finalize;
-	}
-
-	//printf("Initializing net...\n");
 	if (!net_init()) {
-		EPRINTF("Net initialization failed.\n");
-		goto err_bgft_finalize;
+		failure = "Network service initialization failed.";
+		goto err;
+	}
+	/* Wait before initializing download services: offline/DHCP is normal. */
+	net_wait_ipv4(ip_address, sizeof(ip_address));
+
+	if (!app_inst_util_init()) {
+		failure = "AppInstUtil initialization failed.";
+		goto err;
+	}
+	if (!bgft_init()) {
+		failure = "BGFT initialization failed.";
+		goto err;
+	}
+	if (!http_init()) {
+		failure = "HTTP/SSL initialization failed.";
+		goto err;
 	}
 
-	ret = net_get_ipv4(ip_address, sizeof(ip_address));
-	if (ret) {
-		EPRINTF("Unable to get IP address: 0x%08X\n", ret);
-		goto err_net_finalize;
-	}
-
-	//printf("Initializing HTTP/SSL...\n");
-	 if (!http_init()) {
-	 	EPRINTF("HTTP/SSL initialization failed.\n");
-		goto err_net_finalize;
-	 }
-
-	//printf("Starting server...\n");
-	if (!server_start(ip_address, SERVER_PORT, work_dir)) {
-		EPRINTF("Server start failed.\n");
-		goto err_http_finalize;
-	}
-
-	printf("Listening for incoming connections on %s:%d...\n", ip_address, SERVER_PORT);
-	Notify("RPI\nIP:     %s\nPort: %i", ip_address, SERVER_PORT);
-	if (!server_listen()) {
-		goto err_server_stop;
-	}
-
-err_server_stop:
-	//printf("Stopping server...\n");
-	server_stop();
-
-err_http_finalize:
-	//printf("Finalizing HTTP/SSL...\n");
-	http_fini();
-
-err_net_finalize:
-	//printf("Finalizing net...\n");
-	net_fini();
-
-err_bgft_finalize:
-	//printf("Finalizing BGFT...\n");
-	bgft_fini();
-
-err_appinstutil_finalize:
-	//printf("Finalizing AppInstUtil...\n");
-	app_inst_util_fini();
-
-err_user_service_terminate:
-	//printf("Terminating user service...\n");
-	ret = sceUserServiceTerminate();
-	if (ret) {
-		EPRINTF("sceUserServiceTerminate failed: 0x%08X\n", ret);
+	for (;;) {
+		if (!server_start(ip_address, SERVER_PORT, "/data")) {
+			if (!start_failure_notified) {
+				Notify("RPI\nCannot start port %d. Retrying every 5 seconds.", SERVER_PORT);
+				start_failure_notified = true;
+			}
+		} else {
+			start_failure_notified = false;
+			Notify("RPI\nIP:     %s\nPort: %i", ip_address, SERVER_PORT);
+			server_listen();
+			server_stop();
+		}
+		sceKernelUsleep(5 * 1000 * 1000);
+		net_wait_ipv4(ip_address, sizeof(ip_address));
 	}
 
 err:
-	exit(0);
-	return 0;
+	EPRINTF("%s\n", failure);
+	Notify("RPI\n%s", failure);
+	/* Run teardown while all modules are still loaded, then return to shell. */
+	cleanup();
+	sceSystemServiceLoadExec((char*)"exit", NULL);
+	return EXIT_FAILURE;
 }
 
 static bool load_modules(void) {
@@ -387,6 +357,15 @@ static void unload_modules(void) {
 
 static void cleanup(void)
 {
+	server_stop();
+	http_fini();
+	bgft_fini();
+	app_inst_util_fini();
+	net_fini();
+	if (s_user_service_initialized) {
+		sceUserServiceTerminate();
+		s_user_service_initialized = false;
+	}
 	unload_modules();
 	unjailbreak();
 }

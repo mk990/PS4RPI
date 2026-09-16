@@ -6,6 +6,7 @@
 #include <sys/stat.h>
 
 #include "server.h"
+#include "net.h"
 #include "installer.h"
 #include "pkg.h"
 #include "sfo.h"
@@ -61,11 +62,15 @@ struct request {
 	} while (0)
 
 static sb_Server* s_server = NULL;
-static char* s_ip_address = NULL;
+static char s_ip_address[16];
+static pthread_mutex_t s_address_mutex = PTHREAD_MUTEX_INITIALIZER;
+/* libhttp's CA store and diagnostic buffer are shared by install/settings. */
+static pthread_mutex_t s_http_mutex = PTHREAD_MUTEX_INITIALIZER;
 static int s_port = 0;
 static char* s_work_dir = NULL;
 
 static bool s_server_started = false;
+static bool s_temp_files_cleaned = false;
 
 static int event_handler(sb_Event* e);
 
@@ -142,11 +147,11 @@ bool server_start(const char* ip_address, int port, const char* work_dir) {
 		goto done;
 	}
 
-	if (!ip_address || strlen(ip_address) == 0) {
-		EPRINTF("Empty IP address specified.\n");
+	if (!ip_address || strlen(ip_address) == 0 || strlen(ip_address) >= sizeof(s_ip_address)) {
+		EPRINTF("Invalid IP address specified.\n");
 		goto err;
 	}
-	s_ip_address = strdup(ip_address);
+	strlcpy(s_ip_address, ip_address, sizeof(s_ip_address));
 	s_port = port;
 
 	if (!work_dir || strlen(work_dir) == 0) {
@@ -154,8 +159,15 @@ bool server_start(const char* ip_address, int port, const char* work_dir) {
 		goto err_free_ip_address;
 	}
 	s_work_dir = strdup(work_dir);
+	if (!s_work_dir) {
+		EPRINTF("Unable to allocate working directory.\n");
+		goto err_free_ip_address;
+	}
 
-	cleanup_temp_files();
+	if (!s_temp_files_cleaned) {
+		cleanup_temp_files();
+		s_temp_files_cleaned = true;
+	}
 
 	memset(&opts, 0, sizeof(opts));
 	{
@@ -163,9 +175,9 @@ bool server_start(const char* ip_address, int port, const char* work_dir) {
 
 		opts.port = port_str;
 		opts.handler = &event_handler;
-		opts.timeout = "0";
-		opts.max_lifetime = "0";
-		opts.max_request_size = "0";
+		opts.timeout = "30000";
+		opts.max_lifetime = "120000";
+		opts.max_request_size = "1048576";
 	}
 
 	s_server = sb_new_server(&opts);
@@ -184,8 +196,7 @@ err_work_dir_free:
 	s_work_dir = NULL;
 
 err_free_ip_address:
-	free(s_ip_address);
-	s_ip_address = NULL;
+	s_ip_address[0] = '\0';
 
 err:
 	return false;
@@ -193,12 +204,29 @@ err:
 
 bool server_listen(void) {
 	int ret;
+	unsigned int network_poll = 0;
+	bool connected = true;
+	char ip_address[16];
 
 	if (!s_server_started) {
 		return false;
 	}
 
 	while (s_server_started) {
+		if (++network_poll >= 100) {
+			bool ready = net_get_ipv4(ip_address, sizeof(ip_address)) == 0;
+			network_poll = 0;
+			pthread_mutex_lock(&s_address_mutex);
+			bool changed = strcmp(s_ip_address, ip_address) != 0;
+			strlcpy(s_ip_address, ip_address, sizeof(s_ip_address));
+			pthread_mutex_unlock(&s_address_mutex);
+			if (!ready && connected) {
+				Notify("RPI\nNetwork disconnected. Waiting for a connection.");
+			} else if (ready && (!connected || changed)) {
+				Notify("RPI\nIP:     %s\nPort: %i", ip_address, s_port);
+			}
+			connected = ready;
+		}
 		/* A failure here is a connection that was accepted and then dropped,
 		   because there was no memory or no room for another thread. Keep
 		   serving -- the condition may be transient -- but do not let a server
@@ -206,6 +234,9 @@ bool server_listen(void) {
 		ret = sb_poll_server(s_server);
 		if (ret != SB_RES_OK) {
 			EPRINTF("sb_poll_server failed: %s\n", sb_error_str(ret));
+			if (ret == SB_EBADSTATE) {
+				return false;
+			}
 		}
 
 		/* The listening socket is non-blocking, so sb_poll_server returns the
@@ -230,8 +261,7 @@ void server_stop(void) {
 	free(s_work_dir);
 	s_work_dir = NULL;
 
-	free(s_ip_address);
-	s_ip_address = NULL;
+	s_ip_address[0] = '\0';
 	s_port = 0;
 
 	s_server_started = false;
@@ -455,7 +485,13 @@ static bool install_pieces(sb_Stream* s, char** piece_urls, size_t piece_count, 
 	}
 	strlcpy(content_id, (const char*)sfo_entry->value, sizeof(content_id));
 
+	pthread_mutex_lock(&s_address_mutex);
+	bool connected = s_ip_address[0] != '\0';
 	snprintf(content_url, sizeof(content_url), "http://%s:%d/static/%s.json", s_ip_address, s_port, tmp_name);
+	pthread_mutex_unlock(&s_address_mutex);
+	if (!connected) {
+		THROW_ERROR("Network disconnected. Reconnect and retry the install.");
+	}
 	snprintf(icon_path, sizeof(icon_path), "/user%s/%s.png", s_work_dir, tmp_name);
 
 	if (bgft_download_register_package_task(content_id, content_url, title_name, has_icon ? icon_path : NULL, package_type, package_sub_type, package_size, is_patch, &task_id, &ret)) {
@@ -1107,7 +1143,15 @@ static int event_handler(sb_Event* e) {
 		}
 	}
 
+	bool uses_http = desc->handler == handle_api_install || desc->handler == handle_api_settings;
+	if (uses_http && pthread_mutex_trylock(&s_http_mutex) != 0) {
+		kick_error(st, 503, "Service unavailable", "An install or settings request is in progress. Retry shortly.");
+		return SB_RES_OK;
+	}
 	(*desc->handler)(st, method, path, data, data_size);
+	if (uses_http) {
+		pthread_mutex_unlock(&s_http_mutex);
+	}
 
 	return SB_RES_OK;
 }

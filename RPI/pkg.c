@@ -362,8 +362,8 @@ next:;
 
 	/* Without it there is no title and no content id, so the install cannot be
 	   described to the download service at all. */
-	if (param_sfo_offset == 0 || param_sfo_size == 0) {
-		PKG_THROW_ERROR("No %s entry in package '%s'.\n", "param.sfo", piece_urls[0]);
+	if (param_sfo_offset == 0 || param_sfo_size == 0 || param_sfo_size > SFO_MAX_SIZE) {
+		PKG_THROW_ERROR("Missing or invalid %s entry in package '%s'.\n", "param.sfo", piece_urls[0]);
 		goto err;
 	}
 

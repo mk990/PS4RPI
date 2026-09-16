@@ -2,6 +2,7 @@
 
 #include <orbis/libkernel.h>
 #include <orbis/NetCtl.h>
+#include <arpa/inet.h>
 
 #define NET_HEAP_SIZE (1 * 1024 * 1024)
 
@@ -96,22 +97,46 @@ void net_fini(void) {
 
 int net_get_ipv4(char* buf, size_t buf_size) {
 	OrbisNetCtlInfo info;
+	struct in_addr address;
 	int ret;
 
+	if (buf && buf_size) {
+		buf[0] = '\0';
+	}
 	if (!buf || buf_size < sizeof(info.ip_address)) {
 		ret = 0x80020016;
 		goto err;
+	}
+	if (!s_net_initialized) {
+		return -1;
 	}
 
 	memset(&info, 0, sizeof(info));
 	ret = sceNetCtlGetInfo(ORBIS_NET_CTL_INFO_IP_ADDRESS, &info);
 	if (ret) {
-		EPRINTF("sceNetCtlGetInfo failed: 0x%08X\n", ret);
 		goto err;
 	}
 
+	/* Some firmware reports success before DHCP has assigned an address. */
+	if (!memchr(info.ip_address, '\0', sizeof(info.ip_address)) ||
+	    inet_pton(AF_INET, info.ip_address, &address) != 1 ||
+	    address.s_addr == htonl(INADDR_ANY) ||
+	    address.s_addr == htonl(INADDR_BROADCAST)) {
+		return -1;
+	}
 	strlcpy(buf, info.ip_address, buf_size);
 
 err:
 	return ret;
+}
+
+void net_wait_ipv4(char* buf, size_t buf_size) {
+	bool notified = false;
+	while (net_get_ipv4(buf, buf_size) != 0) {
+		if (!notified) {
+			Notify("RPI\nWaiting for a network connection. Connect Wi-Fi or Ethernet.");
+			notified = true;
+		}
+		sceKernelUsleep(1000 * 1000);
+	}
 }

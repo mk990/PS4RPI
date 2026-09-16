@@ -23,14 +23,16 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/types.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include "sandbird.h"
 #include "KPutil.h"
 #include <orbis/Net.h>
 
-typedef int sb_Socket;
 #define INVALID_SOCKET -1
+#define MAX_CONNECTIONS 32
+#define MAX_HEADER_SIZE 16384
 
 enum {
   STATE_RECEIVING_HEADER,
@@ -96,9 +98,15 @@ static int hex_to_int(int chr) {
 
 
 static int url_decode(char *dst, const char *src, size_t len) {
+  if (!dst || !len) return SB_ETRUNCATED;
   len--;
   while (*src && !strchr("?& \t\r\n", *src) && len) {
-    if (src[0] == '%' && src[1] && src[2]) {
+    if (src[0] == '%') {
+      if (!src[1] || !src[2] || !isxdigit((unsigned char)src[1]) ||
+          !isxdigit((unsigned char)src[2]) || (src[1] == '0' && src[2] == '0')) {
+        *dst = '\0';
+        return SB_EFAILURE;
+      }
       *dst = (hex_to_int(src[1]) << 4) | hex_to_int(src[2]);
       src += 2;
     } else if (*src == '+') {
@@ -109,7 +117,7 @@ static int url_decode(char *dst, const char *src, size_t len) {
     dst++, src++, len--;
   }
   *dst = '\0';
-  return (len == 0) ? SB_ETRUNCATED : SB_ESUCCESS;
+  return (*src && !strchr("?& \t\r\n", *src)) ? SB_ETRUNCATED : SB_ESUCCESS;
 }
 
 
@@ -126,7 +134,7 @@ static int mem_equal(const void *a, const void *b, size_t len) {
 static int mem_case_equal(const void *a, const void *b, size_t len) {
   const char *p = a, *q = b;
   while (len) {
-    if (tolower(*p) != tolower(*q)) return 0;
+    if (tolower((unsigned char)*p) != tolower((unsigned char)*q)) return 0;
     p++, q++, len--;
   }
   return 1;
@@ -135,13 +143,14 @@ static int mem_case_equal(const void *a, const void *b, size_t len) {
 
 static const char *find_header_value(const char *str, const char *field) {
   size_t len = strlen(field);
-  while (*str && !mem_equal(str, "\r\n", 2)) {
-    if (mem_case_equal(str, field, len) && str[len] == ':') {
+  while (*str && strncmp(str, "\r\n", 2) != 0) {
+    const char *end = strstr(str, "\r\n");
+    if (!end) return NULL;
+    if ((size_t)(end - str) > len && mem_case_equal(str, field, len) && str[len] == ':') {
       str += len + 1;
       return str + strspn(str, " \t");
     }
-    str += strcspn(str, "\r");
-    str += mem_equal(str, "\r\n", 2) ? 2 : 0;
+    str = end + 2;
   }
   return NULL;
 }
@@ -150,7 +159,7 @@ static const char *find_header_value(const char *str, const char *field) {
 static const char *find_var_value(const char *str, const char *name) {
   size_t len = strlen(name);
   for (;;) {
-    if (mem_equal(str, name, len) && str[len] == '=') {
+    if (strncmp(str, name, len) == 0 && str[len] == '=') {
       return str + len + 1;
     }
     str += strcspn(str, "& \t\r\n");
@@ -232,102 +241,22 @@ static int sb_buffer_push_str(sb_Buffer *buf, const char *p, size_t len) {
 }
 
 
-static inline bool fmt_is_modifier(int c) {
-  return (c == 'l');
-}
-
-
 static int sb_buffer_vwritef(sb_Buffer *buf, const char *fmt, va_list args) {
-  int err;
-  size_t orig_len = buf->len;
-  char fbuf[64];
-  char lbuf[512];
-  bool long_mode = false;
-  char *s;
-
-  while (*fmt) {
-    if (*fmt == '%') {
-      switch (*++fmt) {
-
-        case 's':
-          s = va_arg(args, char*);
-          if (s == NULL) s = "(null)";
-          err = sb_buffer_push_str(buf, s, strlen(s));
-          if (err) goto fail;
-          break;
-
-        default:
-          fbuf[0] = '%';
-          s = fbuf + 1;
-          while ( !isalpha(*fmt) && *fmt != '%' ) *s++ = *fmt++;
-repeat:
-          s[0] = *fmt, s[1] = '\0';
-          switch (*fmt) {
-            case 'l':
-              long_mode = true;
-              ++fmt;
-              ++s;
-              goto repeat;
-            case 'f':
-            case 'g':
-              if (long_mode) {
-                sprintf(lbuf, fbuf, va_arg(args, long double));
-                long_mode = false;
-              } else {
-                sprintf(lbuf, fbuf, va_arg(args, double));
-              }
-            break;
-            case 'c':
-            case 'd':
-            case 'i':
-              if (long_mode) {
-                sprintf(lbuf, fbuf, va_arg(args, long int));
-                long_mode = false;
-              } else {
-                sprintf(lbuf, fbuf, va_arg(args, int));
-              }
-            break;
-            case 'u':
-            case 'x':
-            case 'X':
-              if (long_mode) {
-                sprintf(lbuf, fbuf, va_arg(args, long unsigned));
-                long_mode = false;
-              } else {
-                sprintf(lbuf, fbuf, va_arg(args, unsigned));
-              }
-             break;
-            case 'p':
-              if (long_mode) {
-                sprintf(lbuf, fbuf, va_arg(args, void*));
-                long_mode = false;
-              } else {
-                sprintf(lbuf, fbuf, va_arg(args, void*));
-              }
-            break;
-            default:
-              long_mode = false;
-              lbuf[0] = *fmt;
-              lbuf[1] = '\0';
-            break;
-          }
-          err = sb_buffer_push_str(buf, lbuf, strlen(lbuf));
-          if (err) goto fail;
-      }
-    } else {
-      err = sb_buffer_push_char(buf, *fmt);
-      if (err) goto fail;
-    }
-    fmt++;
-  }
-
+  va_list copy;
+  int length, err;
+  va_copy(copy, args);
+  length = vsnprintf(NULL, 0, fmt, copy);
+  va_end(copy);
+  if (length < 0 || (size_t)length >= SIZE_MAX - buf->len) return SB_EFAILURE;
+  err = sb_buffer_reserve(buf, buf->len + (size_t)length + 1);
+  if (err) return err;
+  va_copy(copy, args);
+  int written = vsnprintf(buf->s + buf->len, (size_t)length + 1, fmt, copy);
+  va_end(copy);
+  if (written != length) return SB_EFAILURE;
+  buf->len += (size_t)length;
   return SB_ESUCCESS;
-
-fail:
-  buf->len = orig_len;
-  return err;
 }
-
 
 static int sb_buffer_writef(sb_Buffer *buf, const char *fmt, ...) {
   int err;
@@ -353,15 +282,31 @@ static int sb_buffer_null_terminate(sb_Buffer *buf) {
 
 static sb_Stream *sb_stream_new(sb_Server *srv, sb_Socket sockfd) {
   sb_Stream *st = malloc( sizeof(*st) );
+  struct timeval timeout;
   if (!st) return NULL;
   memset(st, 0, sizeof(*st));
   sb_buffer_init(&st->recv_buf);
   sb_buffer_init(&st->send_buf);
   st->sockfd = sockfd;
+  st->send_fd = -1;
   st->server = srv;
   st->init_time = time(NULL);
-  st->last_activity = srv->now;
-  set_socket_blocking(sockfd, true);
+  st->last_activity = st->init_time;
+  timeout.tv_sec = srv->timeout / 1000;
+  timeout.tv_usec = (srv->timeout % 1000) * 1000;
+  if (set_socket_blocking(sockfd, true) != SB_ESUCCESS ||
+      setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) < 0 ||
+      setsockopt(sockfd, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) < 0) {
+    free(st);
+    return NULL;
+  }
+#ifdef SO_NOSIGPIPE
+  int no_sigpipe = 1;
+  if (setsockopt(sockfd, SOL_SOCKET, SO_NOSIGPIPE, &no_sigpipe, sizeof(no_sigpipe)) < 0) {
+    free(st);
+    return NULL;
+  }
+#endif
   get_socket_address(sockfd, st->address);
   return st;
 }
@@ -394,6 +339,7 @@ static void sb_stream_link(sb_Stream *st) {
 
   /* Push stream to list */
   pthread_mutex_lock(&srv->stream_mtx);
+  srv->active_streams++;
   if (srv->streams) {
     st2 = srv->streams;
     while (st2->next) {
@@ -437,13 +383,23 @@ static void sb_stream_destroy(sb_Stream *st) {
   /* Clean up */
   shutdown(st->sockfd, SHUT_RDWR);
   close(st->sockfd);
-  if (st->send_fd > 0) {
-    shutdown(st->send_fd, SHUT_RDWR);
+  if (st->send_fd >= 0) {
     close(st->send_fd);
   }
   sb_buffer_deinit(&st->recv_buf);
   sb_buffer_deinit(&st->send_buf);
   free(st);
+}
+
+static void sb_stream_release(sb_Stream *st) {
+  sb_Server *srv = st->server;
+  sb_stream_unlink(st);
+  sb_stream_destroy(st);
+  /* Keep the server alive until the close callback and all cleanup finish. */
+  pthread_mutex_lock(&srv->stream_mtx);
+  srv->active_streams--;
+  pthread_cond_broadcast(&srv->streams_closed);
+  pthread_mutex_unlock(&srv->stream_mtx);
 }
 
 
@@ -452,21 +408,32 @@ static int sb_stream_recv(sb_Stream *st) {
     char buf[4096];
     int err, i, sz;
 
+    if (st->server->max_lifetime &&
+        difftime(time(NULL), st->init_time) * 1000 >= st->server->max_lifetime) {
+      sb_stream_close(st);
+      return SB_ESUCCESS;
+    }
+
     /* Receive data */
     sz = recv(st->sockfd, buf, sizeof(buf) - 1, 0);
     if (sz <= 0) {
-      /* Disconnected? */
-      if (sz == 0 || errno != EWOULDBLOCK) {
-        sb_stream_close(st);
-      }
+      if (sz < 0 && errno == EINTR) continue;
+      /* Blocking socket: EAGAIN/EWOULDBLOCK here means the timeout expired. */
+      sb_stream_close(st);
       return SB_ESUCCESS;
     }
 
     /* Update last_activity */
-    st->last_activity = st->server->now;
+    st->last_activity = time(NULL);
 
     /* Write to recv_buf */
     for (i = 0; i < sz; i++) {
+      if ((st->server->max_request_size && st->recv_buf.len >= st->server->max_request_size) ||
+          (st->state == STATE_RECEIVING_HEADER && st->recv_buf.len >= MAX_HEADER_SIZE) ||
+          buf[i] == '\0') {
+        sb_stream_close(st);
+        return SB_EFAILURE;
+      }
       err = sb_buffer_push_char(&st->recv_buf, buf[i]);
       if (err) {
 close_stream:
@@ -490,8 +457,24 @@ close_stream:
          * expected_recv_len and continue writing to the recv_buf, otherwise we
          * assume the request is complete */
         s = find_header_value(st->recv_buf.s, "Content-Length");
+        /* This server accepts fixed-length JSON bodies, not chunked uploads. */
+        if (find_header_value(st->recv_buf.s, "Transfer-Encoding")) {
+          err = SB_EFAILURE;
+          goto close_stream;
+        }
         if (s) {
-          st->expected_recv_len = st->recv_buf.len + str_to_uint(s);
+          char *end;
+          unsigned long long length;
+          errno = 0;
+          length = strtoull(s, &end, 10);
+          while (*end == ' ' || *end == '\t') end++;
+          if (!isdigit((unsigned char)*s) || errno == ERANGE || strncmp(end, "\r\n", 2) != 0 ||
+              length > SIZE_MAX - st->recv_buf.len ||
+              (st->server->max_request_size && length > st->server->max_request_size - st->recv_buf.len)) {
+            err = SB_EFAILURE;
+            goto close_stream;
+          }
+          st->expected_recv_len = st->recv_buf.len + (size_t)length;
           st->data_idx = st->recv_buf.len;
         } else {
           goto handle_request;
@@ -512,12 +495,13 @@ handle_request:
         /* Get method, path, version */
         n = sscanf(st->recv_buf.s, "%15s %n%*s %15s", method, &path_idx, ver);
         /* Is request line invalid? */
-        if (n != 2 || !mem_equal(ver, "HTTP", 4)) {
+        if (n != 2 || (strcmp(ver, "HTTP/1.0") != 0 && strcmp(ver, "HTTP/1.1") != 0)) {
           sb_stream_close(st);
           return SB_ESUCCESS;
         }
         /* Build and emit `request` event */
-        url_decode(path, st->recv_buf.s + path_idx, sizeof(path));
+        err = url_decode(path, st->recv_buf.s + path_idx, sizeof(path));
+        if (err) goto close_stream;
         memset(&e, 0, sizeof(e));
         e.type = SB_EV_REQUEST;
         e.method = method;
@@ -540,12 +524,14 @@ static int sb_stream_send(sb_Stream *st) {
 
     /* Send data */
 send_data:
+#ifdef MSG_NOSIGNAL
+    sz = send(st->sockfd, st->send_buf.s, st->send_buf.len, MSG_NOSIGNAL);
+#else
     sz = send(st->sockfd, st->send_buf.s, st->send_buf.len, 0);
+#endif
     if (sz <= 0) {
-      /* Disconnected? */
-      if (errno != EWOULDBLOCK) {
-        sb_stream_close(st);
-      }
+      if (sz < 0 && errno == EINTR) return SB_ESUCCESS;
+      sb_stream_close(st);
       return SB_ESUCCESS;
     }
 
@@ -553,13 +539,19 @@ send_data:
     sb_buffer_shift(&st->send_buf, sz);
 
     /* Update last_activity */
-    st->last_activity = st->server->now;
+    st->last_activity = time(NULL);
 
-  } else if (st->send_fd > 0) {
+  } else if (st->send_fd >= 0) {
     /* Read chunk, write to stream and continue sending */
     int err = sb_buffer_reserve(&st->send_buf, 8192);
     if (err) return err;
-    st->send_buf.len = read(st->send_fd, st->send_buf.s, st->send_buf.cap);
+    ssize_t nread = read(st->send_fd, st->send_buf.s, st->send_buf.cap);
+    if (nread < 0) {
+      if (errno == EINTR) return SB_ESUCCESS;
+      sb_stream_close(st);
+      return SB_EFAILURE;
+    }
+    st->send_buf.len = (size_t)nread;
     if (st->send_buf.len > 0) goto send_data;
 
     /* Reached end of file */
@@ -625,10 +617,10 @@ int sb_send_file(sb_Stream *st, const char *filename) {
   }
   /* Try to open file */
   fd = open(filename, O_RDONLY);
-  if (fd <= 0) return SB_ECANTOPEN;
+  if (fd < 0) return SB_ECANTOPEN;
 
   /* Get file size and write headers */
-  if (fstat(fd, &stbuf) < 0) {
+  if (fstat(fd, &stbuf) < 0 || !S_ISREG(stbuf.st_mode)) {
     err = SB_EBADRESULT;
     goto fail;
   }
@@ -644,7 +636,7 @@ int sb_send_file(sb_Stream *st, const char *filename) {
   return SB_ESUCCESS;
 
 fail:
-  if (fd > 0) close(fd);
+  if (fd >= 0) close(fd);
   return err;
 }
 
@@ -834,6 +826,7 @@ sb_Server *sb_new_server(const sb_Options *opt) {
   long port;
   int err, optval;
 
+  if (!opt || !opt->handler || !opt->port) return NULL;
   /* Create server object */
   srv = malloc( sizeof(*srv) );
   if (!srv) {
@@ -842,6 +835,15 @@ sb_Server *sb_new_server(const sb_Options *opt) {
   }
   memset(srv, 0, sizeof(*srv));
   srv->sockfd = INVALID_SOCKET;
+  if (pthread_mutex_init(&srv->stream_mtx, NULL) != 0) {
+    free(srv);
+    return NULL;
+  }
+  if (pthread_cond_init(&srv->streams_closed, NULL) != 0) {
+    pthread_mutex_destroy(&srv->stream_mtx);
+    free(srv);
+    return NULL;
+  }
   srv->handler = opt->handler;
   srv->udata = opt->udata;
   srv->timeout = opt->timeout ? str_to_uint(opt->timeout) : 30000;
@@ -854,9 +856,10 @@ sb_Server *sb_new_server(const sb_Options *opt) {
 	  KernelPrintOut("Port is nukk");
 	  goto fail;
   }
-  port = strtol(opt->port, &tmp_end, 0);
+  errno = 0;
+  port = strtol(opt->port, &tmp_end, 10);
   if (
-    (tmp_end == opt->port) || (errno == ERANGE) ||
+    (tmp_end == opt->port) || *tmp_end != '\0' || (errno == ERANGE) ||
     !(port > 0 && port <= USHRT_MAX)
   ) {
     goto fail;
@@ -874,18 +877,20 @@ sb_Server *sb_new_server(const sb_Options *opt) {
 
   /* Init socket */
   srv->sockfd = sceNetSocket("RPI", in_addr.sin_family, SOCK_STREAM, IPPROTO_TCP);
-  if (srv->sockfd == INVALID_SOCKET)
+  if (srv->sockfd < 0)
   {
+      srv->sockfd = INVALID_SOCKET;
 	  KernelPrintOut("sockfd = -1");
 	  goto fail;
   }
 
-  set_socket_blocking(srv->sockfd, false);
+  if (set_socket_blocking(srv->sockfd, false) != SB_ESUCCESS) goto fail;
 
   /* Set SO_REUSEADDR so that the socket can be immediately bound without
    * having to wait for any closed socket on the same port to timeout */
   optval = 1;
   err = sceNetSetsockopt(srv->sockfd, SOL_SOCKET, SO_REUSEADDR, &optval, sizeof(optval));
+  if (err) goto fail;
   
   /* Bind and listen */
   err = sceNetBind(srv->sockfd, (const OrbisNetSockaddr*)&in_addr, sizeof(in_addr));
@@ -894,16 +899,9 @@ sb_Server *sb_new_server(const sb_Options *opt) {
 	  KernelPrintOut("Failed to bind socket ret %d %s\n", err, strerror(errno));
 	  goto fail;
   }
-  err = listen(srv->sockfd, 1023);
+  err = listen(srv->sockfd, MAX_CONNECTIONS);
   if (err) {
 	  KernelPrintOut("listen failed");
-	  goto fail;
-  }
-
-  /* Create mutex */
-  err = pthread_mutex_init(&srv->stream_mtx, NULL);
-  if (err) {
-	  KernelPrintOut("mutex failed");
 	  goto fail;
   }
 
@@ -918,22 +916,26 @@ fail:
 void sb_close_server(sb_Server *srv) {
   sb_Stream *st;
 
-  /* Destroy all streams */
-  pthread_mutex_lock(&srv->stream_mtx);
-  st = srv->streams;
-  while (st) {
-    st = st->next;
-    sb_stream_destroy(st);
+  if (!srv) return;
+
+  /* Stop accepting; caller must have stopped polling before closing. */
+  if (srv->sockfd != INVALID_SOCKET) {
+    close(srv->sockfd);
+    srv->sockfd = INVALID_SOCKET;
   }
-  srv->streams = NULL;
+
+  /* Wake blocked socket I/O, then let each worker release its own stream.
+     Never free streams or callback state out from under a running worker. */
+  pthread_mutex_lock(&srv->stream_mtx);
+  for (st = srv->streams; st; st = st->next) {
+    shutdown(st->sockfd, SHUT_RDWR);
+  }
+  while (srv->active_streams) {
+    pthread_cond_wait(&srv->streams_closed, &srv->stream_mtx);
+  }
   pthread_mutex_unlock(&srv->stream_mtx);
 
-  /* Clean up */
-  if (srv->sockfd != INVALID_SOCKET) {
-    shutdown(srv->sockfd, SHUT_RDWR);
-    close(srv->sockfd);
-  }
-
+  pthread_cond_destroy(&srv->streams_closed);
   pthread_mutex_destroy(&srv->stream_mtx);
 
   free(srv);
@@ -954,6 +956,10 @@ static void* conn_thread(void* arg) {
   /* Receive data */
   err = sb_stream_recv(st);
   if (err) goto fail;
+  if (st->state == STATE_SENDING_STATUS || st->state == STATE_SENDING_HEADER) {
+    err = sb_stream_finalize_header(st);
+    if (err) goto fail;
+  }
 
   while (st->state != STATE_CLOSING) {
     err = sb_stream_send(st);
@@ -961,13 +967,8 @@ static void* conn_thread(void* arg) {
   }
 
 fail:
-  /* Unlinking stream from list */
-  sb_stream_unlink(st);
-
-  /* Destroy stream */
-  sb_stream_destroy(st);
-
-  pthread_exit(NULL);
+  sb_stream_release(st);
+  return NULL;
 }
 
 
@@ -975,13 +976,26 @@ int sb_poll_server(sb_Server *srv) {
   struct sb_Stream *st = NULL;
   sb_Socket sockfd = INVALID_SOCKET;
   pthread_t thr;
+  pthread_attr_t attr;
   int err;
+  unsigned int accepted = 0;
 
   /* Get and store current time */
   srv->now = time(NULL);
 
   /* Accept connections */
-  while ( (sockfd = accept(srv->sockfd, NULL, NULL)) != INVALID_SOCKET ) {
+  while (accepted++ < MAX_CONNECTIONS) {
+    pthread_mutex_lock(&srv->stream_mtx);
+    bool full = srv->active_streams >= MAX_CONNECTIONS;
+    pthread_mutex_unlock(&srv->stream_mtx);
+    if (full) return SB_RES_OK;
+
+    sockfd = accept(srv->sockfd, NULL, NULL);
+    if (sockfd < 0) {
+      if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR || errno == ECONNABORTED)
+        return SB_RES_OK;
+      return (errno == EBADF || errno == EINVAL || errno == ENOTSOCK) ? SB_EBADSTATE : SB_EFAILURE;
+    }
     /* Init new stream */
     st = sb_stream_new(srv, sockfd);
     if (!st) {
@@ -997,10 +1011,14 @@ int sb_poll_server(sb_Server *srv) {
        block, so every request would leak one for the lifetime of the process.
        A long install polls for progress thousands of times, and that leak is
        what eventually makes pthread_create fail and drops the connection. */
-    err = pthread_create(&thr, NULL, &conn_thread, st);
-    if (err) goto fail;
-    pthread_detach(thr);
+    err = pthread_attr_init(&attr);
+    if (err) { err = SB_EFAILURE; goto fail; }
+    err = pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    if (!err) err = pthread_create(&thr, &attr, &conn_thread, st);
+    pthread_attr_destroy(&attr);
+    if (err) { err = SB_EFAILURE; goto fail; }
 
+    st = NULL;
     sockfd = INVALID_SOCKET;
   }
 
@@ -1008,12 +1026,9 @@ int sb_poll_server(sb_Server *srv) {
 
 fail:
   if (st) {
-    /* Unlinking stream from list */
-    sb_stream_unlink(st);
-
     /* The stream owns the socket and its buffers, so destroying it releases
        both; leaving it linked-out but alive leaked everything but the fd. */
-    sb_stream_destroy(st);
+    sb_stream_release(st);
     sockfd = INVALID_SOCKET;
   }
 
@@ -1023,4 +1038,3 @@ fail:
   }
   return err;
 }
-
