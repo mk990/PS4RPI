@@ -4,6 +4,10 @@
 #include <orbis/NetCtl.h>
 #include <arpa/inet.h>
 
+/* Exported by libSceNetCtl but omitted from this SDK header. */
+int32_t sceNetCtlGetState(int* state);
+#define NET_STATE_IP_OBTAINED 3
+
 #define NET_HEAP_SIZE (1 * 1024 * 1024)
 
 static int s_libnet_mem_id = -1;
@@ -111,6 +115,10 @@ int net_get_ipv4(char* buf, size_t buf_size) {
 		return -1;
 	}
 
+	/* GetInfo can retain the old DHCP address while the interface is down. */
+	int state = 0;
+	ret = sceNetCtlGetState(&state);
+	if (ret != 0 || state != NET_STATE_IP_OBTAINED) return ret ? ret : -1;
 	memset(&info, 0, sizeof(info));
 	ret = sceNetCtlGetInfo(ORBIS_NET_CTL_INFO_IP_ADDRESS, &info);
 	if (ret) {

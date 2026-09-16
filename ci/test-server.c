@@ -168,6 +168,34 @@ int main(void) {
     invalid.port = port;
     assert(!sb_new_server(&invalid)); /* Bind failure must be safe to clean up. */
 
+    /* Reopen the same port after losing a listener, including a failed retry. */
+    sb_suspend_listener(server);
+    assert(server->sockfd == -1);
+    fail_socket = 1;
+    assert(sb_reopen_listener(server, "127.0.0.1", port) != SB_RES_OK);
+    assert(server->sockfd == -1);
+    fail_socket = 0;
+    assert(sb_reopen_listener(server, "127.0.0.1", port) == SB_RES_OK);
+    request(server, "GET / HTTP/1.1\r\n\r\n", 1);
+    assert(sb_reopen_listener(server, "127.0.0.1", port) == SB_RES_OK);
+    request(server, "GET / HTTP/1.1\r\n\r\n", 1);
+
+    /* Rebinding must leave a request already owned by a worker intact. */
+    int pending = connect_client(server);
+    const char* partial = "GET / HTTP/1.1\r\nX-Pending: ";
+    assert(send(pending, partial, strlen(partial), MSG_NOSIGNAL) > 0);
+    assert(sb_poll_server(server) == SB_RES_OK);
+    assert(active(server) == 1);
+    assert(sb_reopen_listener(server, "127.0.0.1", port) == SB_RES_OK);
+    assert(send(pending, "yes\r\n\r\n", 7, MSG_NOSIGNAL) == 7);
+    char pending_response[256];
+    ssize_t received = recv(pending, pending_response, sizeof(pending_response) - 1, 0);
+    assert(received > 0);
+    pending_response[received] = '\0';
+    assert(strstr(pending_response, "HTTP/1.1 200 OK"));
+    close(pending);
+    drain(server);
+
     request_file(server, 331); /* Manifest, with a bogus 8-byte stat size. */
     request_file(server, 20000); /* Icon spanning multiple read buffers. */
     request_file(server, 0);

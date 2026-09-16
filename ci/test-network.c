@@ -7,6 +7,8 @@
 static int info_error, init_error, sleeps, notices, terminations;
 static char address[16];
 static int net_error;
+static int link_state = 3;
+int sceNetCtlGetState(int* state) { *state = link_state; return 0; }
 
 int* sceNetErrnoLoc(void) { return &net_error; }
 int sceNetCtlInit(void) { return 0; }
@@ -59,6 +61,12 @@ int main(void) {
     assert(net_get_ipv4(out, sizeof(out)) != 0 && !out[0]);
     info_error = 0;
     strcpy(address, "10.0.0.12");
+    assert(net_get_ipv4(out, sizeof(out)) == 0 && strcmp(out, address) == 0);
+    /* A cached IP is not proof that the interface is connected. */
+    for (link_state = 0; link_state < 3; ++link_state) {
+        strcpy(out, "stale");
+        assert(net_get_ipv4(out, sizeof(out)) != 0 && !out[0]);
+    }
     assert(net_get_ipv4(out, sizeof(out)) == 0 && strcmp(out, address) == 0);
     net_fini();
     net_fini();

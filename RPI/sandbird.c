@@ -922,6 +922,25 @@ fail:
 }
 
 
+void sb_suspend_listener(sb_Server* srv) {
+  if (srv && srv->sockfd != INVALID_SOCKET) {
+    close(srv->sockfd);
+    srv->sockfd = INVALID_SOCKET;
+  }
+}
+
+int sb_reopen_listener(sb_Server* srv, const char* host, const char* port) {
+  if (!srv) return SB_EBADSTATE;
+  sb_suspend_listener(srv);
+  sb_Options options = { .host = host, .port = port, .handler = srv->handler };
+  sb_Server* replacement = sb_new_server(&options);
+  if (!replacement) return SB_EFAILURE;
+  srv->sockfd = replacement->sockfd;
+  replacement->sockfd = INVALID_SOCKET;
+  sb_close_server(replacement);
+  return SB_RES_OK;
+}
+
 void sb_close_server(sb_Server *srv) {
   sb_Stream *st;
 

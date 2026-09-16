@@ -7,6 +7,9 @@
 #include <orbis/UserService.h>
 #include <orbis/AppInstUtil.h>
 #include "bgft_abi.h"
+#include <pthread.h>
+
+static pthread_mutex_t progress_mutex = PTHREAD_MUTEX_INITIALIZER;
 #include <sys/param.h>
 
 #define _NDBG 
@@ -680,7 +683,9 @@ bool bgft_download_get_task_progress(int task_id, struct bgft_download_task_prog
 	}
 
 	memset(&tmp_progress_info, 0, sizeof(tmp_progress_info));
+	pthread_mutex_lock(&progress_mutex);
 	ret = sceBgftServiceDownloadGetProgress((OrbisBgftTaskId)task_id, &tmp_progress_info);
+	pthread_mutex_unlock(&progress_mutex);
 	if (ret) {
 		if (error) {
 			*error = ret;

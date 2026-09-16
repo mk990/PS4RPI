@@ -9,22 +9,42 @@ come from the store.
 
 - Default port: **12800**
 - Working directory: `/data`
-- The IP and port are shown in a notification when the app starts.
+- The TV dashboard shows the IP and port, also announced in a startup notification.
 
 If the console is offline or waiting for DHCP, RPI stays open and checks once
 per second until it has an IPv4 address. After startup it reports connection
-loss and recovery, and updates the address used for new installs. A local
+loss and recovery, checks the actual network state instead of a cached DHCP
+address, and reopens port 12800 even when the IP stays the same. It also updates
+the address used for new installs. A local
 network is enough; internet access is not required. If the console's IP changes
 during an install, an existing BGFT task may still reference the old address
 and need to be submitted again.
 
-The server retries a failed listener every five seconds. It allows up to 32
+Initial server startup failures retry every five seconds. Once running, a failed
+listener retries every second without destroying active request workers. It allows up to 32
 active connections, limits request headers to 16 KiB and whole requests to
 1 MiB, and closes clients after 30 seconds without socket activity. Clients
 have two minutes to submit a request; this does not limit BGFT download time.
 Install preparation and certificate settings share one slot: a competing
 request receives HTTP 503 and should retry. Progress polling and static files
 remain available while installation is being prepared.
+
+## TV dashboard
+
+Keep RPI open on the PS4 to see the latest task registered during this session:
+package title and content ID, task ID, transferred and total bytes, percentage,
+transfer speed, estimated time remaining, and hexadecimal download errors.
+Progress updates every three seconds independently of the manager. Pause,
+resume and stop requests made through the API update the display too.
+
+The display says **TRANSFER COMPLETE** when the reported byte count reaches
+the total; check the PS4's Notifications for final installation status. Tasks
+from a previous RPI session are not restored to the dashboard. The built-in
+font supports printable ASCII; other characters display as `?`.
+
+The screen shows a waiting message while networking is unavailable. Reconnecting
+should restore the API without restarting RPI. If video initialization fails,
+the installer continues running and reports the display failure in a notification.
 
 ## Building
 
@@ -113,7 +133,8 @@ unused labels, uninitialised locals and signature drift:
 ```
 
 This is a lint, not a build — it knows nothing about the real SDK's struct
-layouts, and `installer.c`/`module.c` are skipped for that reason. GitHub
+layouts, and `module.c`/`tv_video.c` are skipped for that reason. The installer uses a local,
+size-checked BGFT ABI and has host regression coverage. GitHub
 Actions runs it on every push.
 
 Run the host regression tests with AddressSanitizer and UndefinedBehaviorSanitizer:
@@ -123,7 +144,9 @@ Run the host regression tests with AddressSanitizer and UndefinedBehaviorSanitiz
 ```
 
 These cover offline/DHCP startup, address changes, listener failures, malformed
-HTTP, stalled clients, worker cleanup, and invalid package metadata. They use
+HTTP, stalled clients, worker cleanup, invalid package metadata, TV progress
+state and rendering bounds. Reconnect tests cover the same IP, a changed IP,
+a failed rebind, and an invalid listening socket. They use
 mocked console APIs and host sockets. Before a release, test on a PS4: launch
 with networking disabled, reconnect, disconnect during a request, reconnect
 with a changed address, and complete an install while polling its progress.

@@ -6,6 +6,7 @@
 #include <sys/stat.h>
 
 #include "server.h"
+#include "tv.h"
 #include "net.h"
 #include "installer.h"
 #include "pkg.h"
@@ -206,6 +207,7 @@ bool server_listen(void) {
 	int ret;
 	unsigned int network_poll = 0;
 	bool connected = true;
+	bool reopen_listener = false;
 	char ip_address[16];
 
 	if (!s_server_started) {
@@ -225,17 +227,28 @@ bool server_listen(void) {
 			} else if (ready && (!connected || changed)) {
 				Notify("RPI\nIP:     %s\nPort: %i", ip_address, s_port);
 			}
+			tv_network(ready ? ip_address : "", s_port);
+			if (!ready) {
+				sb_suspend_listener(s_server);
+				reopen_listener = true;
+			} else if (!connected || changed || reopen_listener) {
+				char port[16];
+				snprintf(port, sizeof(port), "%d", s_port);
+				reopen_listener = sb_reopen_listener(s_server, NULL, port) != SB_RES_OK;
+				if (reopen_listener) EPRINTF("Unable to reopen RPI listener; retrying.\n");
+			}
 			connected = ready;
 		}
 		/* A failure here is a connection that was accepted and then dropped,
 		   because there was no memory or no room for another thread. Keep
 		   serving -- the condition may be transient -- but do not let a server
 		   that is turning clients away look healthy. */
-		ret = sb_poll_server(s_server);
+		ret = connected && !reopen_listener ? sb_poll_server(s_server) : SB_RES_OK;
 		if (ret != SB_RES_OK) {
 			EPRINTF("sb_poll_server failed: %s\n", sb_error_str(ret));
-			if (ret == SB_EBADSTATE) {
-				return false;
+			if (ret == SB_EBADSTATE || ret == SB_EFAILURE) {
+				sb_suspend_listener(s_server);
+				reopen_listener = true;
 			}
 		}
 
@@ -401,7 +414,7 @@ static bool install_pieces(sb_Stream* s, char** piece_urls, size_t piece_count, 
 	char content_id[PKG_CONTENT_ID_SIZE + 1];
 	char content_url[256];
 	char icon_path[1024];
-	char error_buf[256];
+	char error_buf[256] = {0};
 	enum pkg_content_type content_type;
 	const char* package_type;
 	const char* package_sub_type = NULL;
@@ -410,10 +423,11 @@ static bool install_pieces(sb_Stream* s, char** piece_urls, size_t piece_count, 
 	bool has_icon = false;
 	int lang_id;
 	int task_id = -1;
-	int ret;
+	int ret = 0;
 
 	assert(piece_urls != NULL);
 	assert(piece_count > 0);
+	tv_preparing();
 
 	memset(ref_pkg_json_path, 0, sizeof(ref_pkg_json_path));
 	memset(icon0_png_path, 0, sizeof(icon0_png_path));
@@ -489,9 +503,12 @@ static bool install_pieces(sb_Stream* s, char** piece_urls, size_t piece_count, 
 	snprintf(icon_path, sizeof(icon_path), "/user%s/%s.png", s_work_dir, tmp_name);
 
 	if (bgft_download_register_package_task(content_id, content_url, title_name, has_icon ? icon_path : NULL, package_type, package_sub_type, package_size, is_patch, &task_id, &ret)) {
+		if (task_id > 0) tv_task(task_id, title_name, content_id, package_size);
+		else tv_failure("Package is already installed.", 0);
 		kick_result_header_json(s);
 		sb_writef(s, "{ \"status\": \"success\", \"task_id\": %d, \"title\": \"%s\" }\n", task_id, escaped_title_name);
 	} else {
+		tv_failure("Unable to register download task.", (uint32_t)ret);
 		kick_error_json(s, ret);
 	}
 
@@ -502,6 +519,7 @@ static bool install_pieces(sb_Stream* s, char** piece_urls, size_t piece_count, 
 	return true;
 
 err:
+	tv_failure(*error_buf ? error_buf : "Package preparation failed. See the manager for details.", 0);
 	if (strlen(ref_pkg_json_path) > 0) {
 		unlink(ref_pkg_json_path);
 	}
@@ -807,6 +825,7 @@ static bool handle_api_task_action(sb_Stream* s, const char* method, const char*
 	}
 
 	if ((*s_task_actions[i].fn)(task_id, &ret)) {
+		tv_action(task_id, path);
 		kick_result_header_json(s);
 		sb_writef(s, "{ \"status\": \"success\" }\n");
 	} else {
@@ -836,6 +855,7 @@ static bool handle_api_get_task_progress(sb_Stream* s, const char* method, const
 	}
 
 	if (bgft_download_get_task_progress(task_id, &progress_info, &ret)) {
+		tv_task_error(task_id, (uint32_t)progress_info.error_result);
 		kick_result_header_json(s);
 
 		/* TODO: make bits field more user-friendly */

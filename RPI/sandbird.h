@@ -32,6 +32,10 @@ typedef int sb_Socket;
 
 struct sb_Buffer { char *s; size_t len, cap; };
 
+/* Called by the accept-loop owner after an interface change; workers survive. */
+void sb_suspend_listener(sb_Server* server);
+int sb_reopen_listener(sb_Server* server, const char* host, const char* port);
+
 struct sb_Server {
   sb_Stream *streams;         /* Linked list of all streams */
   sb_Handler handler;         /* Event handler callback function */

@@ -5,7 +5,7 @@ TITLE_ID    := KPBR01111
 CONTENT_ID  := IV0000-KPBR01111_00-AAAAAAAAAAAAAAAA
 
 # Libraries linked into the ELF.
-LIBS        := -lc -lkernel -lc++ -lSceUserService -lSceSystemService -lSceNet -lSceHttp -lSceBgft -lSceAppInstUtil -lSceSsl -lSceSysmodule -lSceNetCtl -lSceNpUtility -lSceNpCommon
+LIBS        := -lc -lkernel -lc++ -lSceUserService -lSceSystemService -lSceNet -lSceHttp -lSceBgft -lSceAppInstUtil -lSceSsl -lSceSysmodule -lSceNetCtl -lSceNpUtility -lSceNpCommon -lSceVideoOut
 
 # Additional compile flags.
 #EXTRAFLAGS  :=
@@ -63,6 +63,9 @@ endif
 
 all: $(CONTENT_ID).pkg
 
+# The software dashboard repaints a full 1080p frame.
+$(INTDIR)/tv_render.o: CFLAGS += -O2
+
 $(CONTENT_ID).pkg: pkg.gp4
 	$(TOOLCHAIN)/bin/$(CDIR)/PkgTool.Core pkg_build $< .
 
@@ -86,10 +89,10 @@ eboot.bin: $(INTDIR) $(OBJS)
 	$(LD) $(INTDIR)/*.o -o $(INTDIR)/$(PROJDIR).elf $(LDFLAGS)
 	$(TOOLCHAIN)/bin/$(CDIR)/create-fself -in=$(INTDIR)/$(PROJDIR).elf -out=$(INTDIR)/$(PROJDIR).oelf --eboot "eboot.bin" --paid 0x3800000000000011
 
-$(INTDIR)/%.o: $(PROJDIR)/%.c
+$(INTDIR)/%.o: $(PROJDIR)/%.c $(wildcard $(PROJDIR)/*.h)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-$(INTDIR)/%.o: $(PROJDIR)/%.cpp
+$(INTDIR)/%.o: $(PROJDIR)/%.cpp $(wildcard $(PROJDIR)/*.h)
 	$(CCX) $(CXXFLAGS) -c -o $@ $<
 
 # Compilation database for clangd / editor tooling. Reuses the same flags the

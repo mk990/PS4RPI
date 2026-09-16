@@ -15,3 +15,9 @@ $CC $flags -ffunction-sections -fdata-sections -Wl,--gc-sections -I"$root/RPI" -
 "$build/pkg"
 $CC $flags -ffunction-sections -fdata-sections -Wl,--gc-sections -I"$root/RPI" -I"$root/ci/stubs" "$root/ci/test-installer.c" -o "$build/installer"
 "$build/installer"
+$CC $flags -pthread -I"$root/RPI" "$root/ci/test-tv.c" "$root/RPI/tv_state.c" "$root/RPI/tv_render.c" -o "$build/tv"
+# Do not retain unused endpoint tables through ASan global registration: this
+# test links only the accept loop; stack/heap sanitizer checks remain enabled.
+$CC $flags -mllvm -asan-globals=0 -ffunction-sections -fdata-sections -Wl,--gc-sections -pthread -I"$root/RPI" -I"$root/ci/stubs" "$root/ci/test-reconnect.c" -o "$build/reconnect"
+"$build/tv"
+"$build/reconnect"

@@ -4,6 +4,7 @@
 #include "server.h"
 #include "util.h"
 #include "KPutil.h"
+#include "tv.h"
 
 #include <orbis/libkernel.h>
 #include <orbis/Sysmodule.h>
@@ -119,6 +120,7 @@ int main(int argc, const char* const argv[])
 		goto err;
 	}
 	s_user_service_initialized = true;
+	if (!tv_start()) Notify("RPI\nTV display unavailable; the installer will keep running.");
 
 	if (!net_init()) {
 		failure = "Network service initialization failed.";
@@ -126,6 +128,7 @@ int main(int argc, const char* const argv[])
 	}
 	/* Wait before initializing download services: offline/DHCP is normal. */
 	net_wait_ipv4(ip_address, sizeof(ip_address));
+	tv_network(ip_address, SERVER_PORT);
 
 	if (!app_inst_util_init()) {
 		failure = "AppInstUtil initialization failed.";
@@ -154,6 +157,7 @@ int main(int argc, const char* const argv[])
 		}
 		sceKernelUsleep(5 * 1000 * 1000);
 		net_wait_ipv4(ip_address, sizeof(ip_address));
+		tv_network(ip_address, SERVER_PORT);
 	}
 
 err:
@@ -358,6 +362,7 @@ static void unload_modules(void) {
 static void cleanup(void)
 {
 	server_stop();
+	tv_stop();
 	http_fini();
 	bgft_fini();
 	app_inst_util_fini();
