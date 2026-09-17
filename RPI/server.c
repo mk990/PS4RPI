@@ -81,6 +81,7 @@ static bool handle_api_is_exists(sb_Stream* s, const char* method, const char* p
 static bool handle_api_task_action(sb_Stream* s, const char* method, const char* path, char* in_data, size_t in_size);
 static bool handle_api_get_task_progress(sb_Stream* s, const char* method, const char* path, char* in_data, size_t in_size);
 static bool handle_api_find_task(sb_Stream* s, const char* method, const char* path, char* in_data, size_t in_size);
+static bool handle_api_get_free_space(sb_Stream* s, const char* method, const char* path, char* in_data, size_t in_size);
 static bool handle_api_settings(sb_Stream* s, const char* method, const char* path, char* in_data, size_t in_size);
 
 static bool handle_static(sb_Stream* s, const char* method, const char* path, char* in_data, size_t in_size);
@@ -108,6 +109,7 @@ static const struct handler_desc s_handlers[] = {
 	{ "/api/unregister_task",  &handle_api_task_action,       METHOD_GET | METHOD_POST, false },
 	{ "/api/get_task_progress",&handle_api_get_task_progress, METHOD_GET | METHOD_POST, false },
 	{ "/api/find_task",        &handle_api_find_task,         METHOD_GET | METHOD_POST, false },
+	{ "/api/get_free_space",   &handle_api_get_free_space,    METHOD_GET | METHOD_POST, false },
 	{ "/api/settings",         &handle_api_settings,          METHOD_GET | METHOD_POST, false },
 };
 
@@ -787,6 +789,88 @@ static bool handle_api_is_exists(sb_Stream* s, const char* method, const char* p
 	} else {
 		kick_error_json(s, ret);
 	}
+
+	return true;
+}
+
+/*
+ * Storage.
+ */
+
+/* Leading fields of the FreeBSD struct statfs the kernel fills in. Only the
+   numeric members up to f_ffree are read, and those offsets are stable across
+   the struct's revisions, so the trailing mount-name strings are left as an
+   opaque pad sized well above what the kernel writes. */
+struct rpi_statfs {
+	uint32_t f_version;
+	uint32_t f_type;
+	uint64_t f_flags;
+	uint64_t f_bsize;
+	uint64_t f_iosize;
+	uint64_t f_blocks;
+	uint64_t f_bfree;
+	int64_t  f_bavail;
+	uint64_t f_files;
+	int64_t  f_ffree;
+	uint8_t  f_rest[512];
+};
+
+/* query_free_space reports the size of the filesystem backing path. free uses
+   the blocks available to a non-privileged user (f_bavail), matching what the
+   console can actually install into. */
+static bool query_free_space(const char* path, uintmax_t* total, uintmax_t* freeb, uintmax_t* used) {
+	struct rpi_statfs sb;
+	int64_t avail;
+	uint64_t used_blocks;
+
+	memset(&sb, 0, sizeof(sb));
+	if ((int)syscall(SYS_statfs, path, &sb) != 0) {
+		return false;
+	}
+	avail = sb.f_bavail < 0 ? 0 : sb.f_bavail;
+	used_blocks = sb.f_blocks >= sb.f_bfree ? sb.f_blocks - sb.f_bfree : 0;
+	*total = (uintmax_t)sb.f_blocks * sb.f_bsize;
+	*freeb = (uintmax_t)avail * sb.f_bsize;
+	*used = (uintmax_t)used_blocks * sb.f_bsize;
+	return true;
+}
+
+static bool handle_api_get_free_space(sb_Stream* s, const char* method, const char* path, char* in_data, size_t in_size) {
+	struct request req;
+	char target[256];
+	uintmax_t total = 0, freeb = 0, used = 0;
+
+	assert(s != NULL);
+	assert(method != NULL);
+	assert(path != NULL);
+
+	UNUSED(in_size);
+
+	/* The path is optional. A body-less request reports /user, the partition
+	   the console installs games onto. */
+	strlcpy(target, "/user", sizeof(target));
+	if (in_data && *in_data != '\0') {
+		const json_t* field;
+
+		if (!request_parse(&req, s, in_data)) {
+			return false;
+		}
+		field = json_getProperty(req.root, "path");
+		if (field && json_getType(field) == JSON_TEXT) {
+			const char* value = json_getValue(field);
+			if (value && *value) {
+				strlcpy(target, value, sizeof(target));
+			}
+		}
+	}
+
+	if (!query_free_space(target, &total, &freeb, &used)) {
+		kick_error(s, 500, "Internal server error", "Could not read filesystem statistics");
+		return false;
+	}
+
+	kick_result_header_json(s);
+	sb_writef(s, "{ \"status\": \"success\", \"path\": \"%s\", \"total\": 0x%" PRIXMAX ", \"free\": 0x%" PRIXMAX ", \"used\": 0x%" PRIXMAX " }\n", target, total, freeb, used);
 
 	return true;
 }

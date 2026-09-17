@@ -280,6 +280,21 @@ determined):
 { "status": "success", "exists": "true", "size": 0x1F400000 }
 ```
 
+### `/api/get_free_space`
+
+Reports the storage on a console partition. The `path` is optional and defaults
+to `/user`, the partition games install onto:
+
+```json
+{ "path": "/user" }
+```
+
+Response (byte counts in hex; `free` is the space available to install into):
+
+```json
+{ "status": "success", "path": "/user", "total": 0xE2D5B00000, "free": 0xB9B0F00000, "used": 0x290A400000 }
+```
+
 ### `/api/uninstall_game`, `/api/uninstall_patch`
 
 ```json
