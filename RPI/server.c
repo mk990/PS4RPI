@@ -1,4 +1,5 @@
 #include <ctype.h>
+#include <errno.h>
 #include <stddef.h>
 #include <stdlib.h>
 #include <orbis/libkernel.h>
@@ -815,16 +816,44 @@ struct rpi_statfs {
 	uint8_t  f_rest[512];
 };
 
+/* stat_filesystem fills sb for the filesystem backing path. It first tries
+   statfs on the path, then fstatfs on a descriptor it opens: a sandboxed app
+   is often allowed to stat a handle it holds even when path-based statfs is
+   refused. The errno of the first failure is reported back for diagnosis. */
+static bool stat_filesystem(const char* path, struct rpi_statfs* sb, int* err) {
+	int fd;
+	bool ok;
+
+	memset(sb, 0, sizeof(*sb));
+	errno = 0;
+	if ((int)syscall(SYS_statfs, path, sb) == 0) {
+		return true;
+	}
+	*err = errno;
+
+	fd = (int)sceKernelOpen(path, O_RDONLY, 0);
+	if (fd < 0) {
+		return false;
+	}
+	memset(sb, 0, sizeof(*sb));
+	errno = 0;
+	ok = (int)syscall(SYS_fstatfs, fd, sb) == 0;
+	if (!ok) {
+		*err = errno;
+	}
+	sceKernelClose(fd);
+	return ok;
+}
+
 /* query_free_space reports the size of the filesystem backing path. free uses
    the blocks available to a non-privileged user (f_bavail), matching what the
    console can actually install into. */
-static bool query_free_space(const char* path, uintmax_t* total, uintmax_t* freeb, uintmax_t* used) {
+static bool query_free_space(const char* path, uintmax_t* total, uintmax_t* freeb, uintmax_t* used, int* err) {
 	struct rpi_statfs sb;
 	int64_t avail;
 	uint64_t used_blocks;
 
-	memset(&sb, 0, sizeof(sb));
-	if ((int)syscall(SYS_statfs, path, &sb) != 0) {
+	if (!stat_filesystem(path, &sb, err)) {
 		return false;
 	}
 	avail = sb.f_bavail < 0 ? 0 : sb.f_bavail;
@@ -839,6 +868,7 @@ static bool handle_api_get_free_space(sb_Stream* s, const char* method, const ch
 	struct request req;
 	char target[256];
 	uintmax_t total = 0, freeb = 0, used = 0;
+	int err = 0;
 
 	assert(s != NULL);
 	assert(method != NULL);
@@ -864,8 +894,8 @@ static bool handle_api_get_free_space(sb_Stream* s, const char* method, const ch
 		}
 	}
 
-	if (!query_free_space(target, &total, &freeb, &used)) {
-		kick_error(s, 500, "Internal server error", "Could not read filesystem statistics");
+	if (!query_free_space(target, &total, &freeb, &used, &err)) {
+		kick_errorf(s, 500, "Internal server error", "Could not read filesystem statistics for %s (errno %d)", target, err);
 		return false;
 	}
 

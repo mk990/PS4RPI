@@ -8,6 +8,7 @@ extern "C" {
 
 #define SYS_unmount 22
 #define	SYS_statfs 396
+#define	SYS_fstatfs 397
 #define	SYS_getdents 272
 #define	SYS_nmount 378
 #define SYS_supercall 394
