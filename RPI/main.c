@@ -120,7 +120,7 @@ int main(int argc, const char* const argv[])
 		goto err;
 	}
 	s_user_service_initialized = true;
-	if (!tv_start()) Notify("RPI\nTV display unavailable; the installer will keep running.");
+	tv_start(); /* Video failures report their exact stage and leave the API running. */
 
 	if (!net_init()) {
 		failure = "Network service initialization failed.";

@@ -44,7 +44,10 @@ font supports printable ASCII; other characters display as `?`.
 
 The screen shows a waiting message while networking is unavailable. Reconnecting
 should restore the API without restarting RPI. If video initialization fails,
-the installer continues running and reports the display failure in a notification.
+the installer continues running and reports the failing operation and error code
+in a notification. Version 1.06 explicitly dismisses the launch image after
+submitting the first dashboard frame. Display startup and presentation diagnostics
+are saved to `/data/rpi-video.log` (replaced each launch), readable over FTP.
 
 ## Building
 
@@ -133,7 +136,7 @@ unused labels, uninitialised locals and signature drift:
 ```
 
 This is a lint, not a build — it knows nothing about the real SDK's struct
-layouts, and `module.c`/`tv_video.c` are skipped for that reason. The installer uses a local,
+layouts, and `module.c` is skipped for that reason. The installer uses a local,
 size-checked BGFT ABI and has host regression coverage. GitHub
 Actions runs it on every push.
 
@@ -146,7 +149,8 @@ Run the host regression tests with AddressSanitizer and UndefinedBehaviorSanitiz
 These cover offline/DHCP startup, address changes, listener failures, malformed
 HTTP, stalled clients, worker cleanup, invalid package metadata, TV progress
 state and rendering bounds. Reconnect tests cover the same IP, a changed IP,
-a failed rebind, and an invalid listening socket. They use
+a failed rebind, and an invalid listening socket. Video tests cover initialization
+cleanup, splash dismissal before waiting for presentation, and stalled flips. They use
 mocked console APIs and host sockets. Before a release, test on a PS4: launch
 with networking disabled, reconnect, disconnect during a request, reconnect
 with a changed address, and complete an install while polling its progress.

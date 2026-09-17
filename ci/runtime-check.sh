@@ -21,3 +21,5 @@ $CC $flags -pthread -I"$root/RPI" "$root/ci/test-tv.c" "$root/RPI/tv_state.c" "$
 $CC $flags -mllvm -asan-globals=0 -ffunction-sections -fdata-sections -Wl,--gc-sections -pthread -I"$root/RPI" -I"$root/ci/stubs" "$root/ci/test-reconnect.c" -o "$build/reconnect"
 "$build/tv"
 "$build/reconnect"
+$CC $flags -pthread -I"$root/RPI" -I"$root/ci/stubs" "$root/ci/test-video.c" -o "$build/video"
+"$build/video"

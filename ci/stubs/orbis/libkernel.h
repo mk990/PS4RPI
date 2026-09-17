@@ -22,3 +22,7 @@ int sceKernelDlsym(int, const char*, void**);
 #define ORBIS_KERNEL_ERROR_EINVAL 0x16
 #define ORBIS_KERNEL_ERROR_ENOSPC 0x1c
 #define ORBIS_KERNEL_ERROR_ENXIO 0x6
+size_t sceKernelGetDirectMemorySize(void);
+int32_t sceKernelAllocateDirectMemory(off_t, off_t, size_t, size_t, int, off_t*);
+int32_t sceKernelMapDirectMemory(void**, size_t, int, int, off_t, size_t);
+int32_t sceKernelReleaseDirectMemory(off_t, size_t);

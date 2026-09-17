@@ -22,9 +22,9 @@ CC=${CC:-clang}
 # sandbird has local lifecycle/parser changes, so it must be checked too.
 vendored='tiny-json.c'
 
-# module.c and tv_video.c use SDK layouts; they are covered by the real build.
+# module.c uses SDK layouts; it is covered by the real build.
 # installer.c uses the local, size-checked BGFT ABI and is also tested on host.
-skip="$vendored module.c tv_video.c"
+skip="$vendored module.c"
 
 warnings="-Wall -Wextra
   -Wno-unused-parameter
