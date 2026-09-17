@@ -4,8 +4,6 @@
 #include <stdlib.h>
 #include <orbis/libkernel.h>
 #include <fcntl.h>
-#include <sys/param.h>
-#include <sys/mount.h>
 #include <sys/stat.h>
 
 #include "server.h"
@@ -800,30 +798,70 @@ static bool handle_api_is_exists(sb_Stream* s, const char* method, const char* p
  * Storage.
  */
 
-/* query_free_space reports the size of the filesystem backing path. It calls
-   the libc statfs(), the same route sandboxed apps such as Itemzflow use: the
-   PS4 kernel refuses the raw indirect statfs syscall (ENOSYS) but the libc
-   wrapper reaches a working entry point. free uses the blocks available to a
-   non-privileged user (f_bavail), matching what the console can install into. */
+/* Leading fields of the FreeBSD struct statfs. Only the numeric members up to
+   f_ffree are read; the trailing mount-name strings are an opaque pad sized
+   well above what the function writes. The SDK does not declare struct statfs,
+   so the layout is spelled out here. */
+struct rpi_statfs {
+	uint32_t f_version;
+	uint32_t f_type;
+	uint64_t f_flags;
+	uint64_t f_bsize;
+	uint64_t f_iosize;
+	uint64_t f_blocks;
+	uint64_t f_bfree;
+	int64_t  f_bavail;
+	uint64_t f_files;
+	int64_t  f_ffree;
+	uint8_t  f_rest[512];
+};
+
+typedef int (*statfs_fn)(const char* path, struct rpi_statfs* buf);
+
+/* resolve_statfs binds statfs from libkernel_sys. The raw statfs syscall is
+   nulled on retail kernels (ENOSYS), but the function is exported by
+   libkernel_sys.sprx, so it is loaded and looked up dynamically the same way
+   Apollo and other sandboxed apps do. The pointer is cached after the first
+   lookup. */
+static statfs_fn resolve_statfs(void) {
+	static statfs_fn cached = NULL;
+	int handle;
+
+	if (cached) {
+		return cached;
+	}
+	handle = (int)sceKernelLoadStartModule("/system/common/lib/libkernel_sys.sprx", 0, NULL, 0, NULL, NULL);
+	if (handle >= 0) {
+		sceKernelDlsym(handle, "statfs", (void**)&cached);
+	}
+	return cached;
+}
+
+/* query_free_space reports the size of the filesystem backing path. free uses
+   the blocks available to a non-privileged user (f_bavail), matching what the
+   console can install into. */
 static bool query_free_space(const char* path, uintmax_t* total, uintmax_t* freeb, uintmax_t* used, int* err) {
-	struct statfs sb;
-	uint64_t bsize, blocks, bfree, used_blocks;
+	struct rpi_statfs sb;
+	statfs_fn fn;
+	uint64_t used_blocks;
 	int64_t avail;
 
+	fn = resolve_statfs();
+	if (!fn) {
+		*err = -1;
+		return false;
+	}
 	memset(&sb, 0, sizeof(sb));
 	errno = 0;
-	if (statfs(path, &sb) != 0) {
+	if (fn(path, &sb) != 0) {
 		*err = errno;
 		return false;
 	}
-	bsize = (uint64_t)sb.f_bsize;
-	blocks = (uint64_t)sb.f_blocks;
-	bfree = (uint64_t)sb.f_bfree;
-	avail = (int64_t)sb.f_bavail < 0 ? 0 : (int64_t)sb.f_bavail;
-	used_blocks = blocks >= bfree ? blocks - bfree : 0;
-	*total = (uintmax_t)blocks * bsize;
-	*freeb = (uintmax_t)avail * bsize;
-	*used = (uintmax_t)used_blocks * bsize;
+	avail = sb.f_bavail < 0 ? 0 : sb.f_bavail;
+	used_blocks = sb.f_blocks >= sb.f_bfree ? sb.f_blocks - sb.f_bfree : 0;
+	*total = (uintmax_t)sb.f_blocks * sb.f_bsize;
+	*freeb = (uintmax_t)avail * sb.f_bsize;
+	*used = (uintmax_t)used_blocks * sb.f_bsize;
 	return true;
 }
 
