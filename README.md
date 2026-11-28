@@ -64,19 +64,16 @@ transfer if the package still has the same ETag.
 
 ## Remote shutdown and restart
 
-Generate a token with `openssl rand -hex 32` and save the 64 hex characters
-in `/data/rpi-power-token` on the console. Use port 12000 on PS4 and port
-12800 on PS5. Send a POST to `/api/shutdown` or `/api/restart` with the
-token in the `Authorization: Bearer` header.
+Save the IPv4 address of the computer that will send power commands in
+`/data/rpi-power-host` on the console. Use port 12000 on PS4 and port 12800
+on PS5. From that computer, send a POST to `/api/shutdown` or `/api/restart`.
 
 ```sh
-curl -X POST -H "Authorization: Bearer $RPI_POWER_TOKEN" \
-  http://PS4-IP:12000/api/restart
+curl -X POST http://PS4-IP:12000/api/restart
 ```
 
-Remove the token file to disable power requests. Keep this listener on a
-trusted LAN because the token travels over HTTP. The system can disconnect
-the console before the HTTP response arrives.
+Remove `/data/rpi-power-host` to disable power requests. The system can
+disconnect the console before the HTTP response arrives.
 
 ## Building
 

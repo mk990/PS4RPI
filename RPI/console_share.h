@@ -8,7 +8,7 @@ struct console_share {
     const char *patch_root;
     const char *dlc_root;
     const char *allowlist;
-    const char *token_path;
+    const char *controller_path;
     int (*power)(bool restart);
 };
 

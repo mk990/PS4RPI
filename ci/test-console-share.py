@@ -1,4 +1,4 @@
-"""Test PS4 package downloads and power authorization over real HTTP sockets."""
+"""Test PS4 package downloads and controller IP matching over real HTTP sockets."""
 import http.client
 from pathlib import Path
 import subprocess
@@ -25,10 +25,9 @@ with tempfile.TemporaryDirectory() as temp:
     (dlc / "CUSA00001/TEST-DLC/ac.pkg").write_bytes(b"add-on")
     allowlist = folder / "list"
     allowlist.write_text("CUSA00001\r\nCUSA00003\nCUSA00004\n../../outside\n")
-    token_path = folder / "token"
-    token = "abcdef01" * 8
+    controller_path = folder / "controller"
 
-    with subprocess.Popen([sys.argv[1], apps, patches, dlc, allowlist, token_path],
+    with subprocess.Popen([sys.argv[1], apps, patches, dlc, allowlist, controller_path],
                           stdout=subprocess.PIPE, text=True) as process:
         try:
             port = int(process.stdout.readline())
@@ -68,14 +67,17 @@ with tempfile.TemporaryDirectory() as temp:
             assert request("GET", "/CUSA00001", {"Range": "bytes=5-"})[2] == data[5:]
             assert request("GET", "/CUSA00001", {"Range": "bytes=200-"})[0] == 416
             assert request("POST", "/CUSA00001")[0] == 405
-            auth = {"Authorization": "Bearer " + token}
-            assert request("POST", "/api/restart", auth)[0] == 401
-            token_path.write_text(token + "\n")
-            assert request("GET", "/api/restart", auth)[0] == 405
-            assert request("POST", "/api/shutdown")[0] == 401
-            assert request("POST", "/api/restart", {"Authorization": "Bearer invalid"})[0] == 401
-            assert request("POST", "/api/restart", auth)[0] == 202
-            assert request("POST", "/api/shutdown", auth)[0] == 503
+            assert request("POST", "/api/restart")[0] == 403
+            controller_path.write_text("127.0.0.2\n")
+            assert request("POST", "/api/shutdown", {"X-Forwarded-For": "127.0.0.2"})[0] == 403
+            controller_path.write_text("127.0.0.1\nextra\n")
+            assert request("POST", "/api/restart")[0] == 403
+            controller_path.write_text("127.0.0.1\r\n")
+            assert request("GET", "/api/restart")[0] == 405
+            assert request("POST", "/api/shutdown", {"Origin": "http://other.example"})[0] == 403
+            assert request("POST", "/api/shutdown", {"Sec-Fetch-Site": "cross-site"})[0] == 403
+            assert request("POST", "/api/restart")[0] == 202
+            assert request("POST", "/api/shutdown")[0] == 503
             allowlist.unlink()
             assert request("GET", "/CUSA00001")[0] == 404
             assert process.poll() is None
@@ -83,4 +85,4 @@ with tempfile.TemporaryDirectory() as temp:
             process.terminate()
             calls = process.communicate(timeout=5)[0].splitlines()
         assert calls == ["restart", "shutdown"], calls
-print("PS4 package sharing and remote power authorization passed")
+print("PS4 package sharing and remote controller IP matching passed")

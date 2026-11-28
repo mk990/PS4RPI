@@ -53,7 +53,7 @@ an on-console test. The AppInst ABI used here is documented in the
 [PS5 installer declarations](https://github.com/MaxMilu/ps5-direct-package-installer/blob/main/include/appinst.hpp).
 
 CI builds and tests this target independently and uploads `RPI-PS5.elf` as
-an Actions artifact. For authenticated shutdown and restart on port 12800, see
+an Actions artifact. For shutdown and restart from a configured controller on port 12800, see
 the [remote power setup](../README.md#remote-shutdown-and-restart).
 
 Run `make -C ps5 check` for the host HTTP tests. They use the shared Sandbird

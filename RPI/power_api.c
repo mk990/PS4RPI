@@ -2,41 +2,30 @@
 #include <stdio.h>
 #include <string.h>
 
-static bool authorized(sb_Stream *stream, const char *token_path)
+static bool controller_matches(const char *address, const char *controller_path)
 {
-    char expected[72] = "Bearer ";
-    char supplied[sizeof(expected)];
-    char token[68];
-    FILE *file = fopen(token_path, "r");
+    if (!address || !*address)
+        return false;
+
+    /* An IPv4 address takes at most 15 bytes, plus an optional CRLF. */
+    char controller[18];
+    FILE *file = fopen(controller_path, "r");
     if (!file)
         return false;
-    size_t bytes = fread(token, 1, sizeof(token), file);
-    bool end = fgetc(file) == EOF && !(ferror)(file);
+    size_t length = fread(controller, 1, sizeof(controller), file);
+    bool complete = (feof)(file) && !(ferror)(file);
     fclose(file);
-    if (!end)
+    if (!complete)
         return false;
-    if (bytes > 0 && token[bytes - 1] == '\n') {
-        --bytes;
-        if (bytes > 0 && token[bytes - 1] == '\r')
-            --bytes;
+    if (length > 0 && controller[length - 1] == '\n') {
+        --length;
+        if (length > 0 && controller[length - 1] == '\r')
+            --length;
     }
-    size_t length = 64;
-    if (bytes != length)
-        return false;
-    for (size_t i = 0; i < length; ++i)
-        if (!token[i] || !strchr("0123456789abcdefABCDEF", token[i]))
-            return false;
-    memcpy(expected + 7, token, length);
-    if (sb_get_header(stream, "Authorization", supplied, sizeof(supplied)) != SB_ESUCCESS ||
-        strlen(supplied) != 7 + length)
-        return false;
-    unsigned difference = 0;
-    for (size_t i = 0; i < 7 + length; ++i)
-        difference |= (unsigned char)expected[i] ^ (unsigned char)supplied[i];
-    return difference == 0;
+    return length == strlen(address) && memcmp(address, controller, length) == 0;
 }
 
-bool power_api_handle(sb_Event *event, const char *token_path, int (*request_power)(bool restart))
+bool power_api_handle(sb_Event *event, const char *controller_path, int (*request_power)(bool restart))
 {
     if (event->type != SB_EV_REQUEST)
         return false;
@@ -45,12 +34,15 @@ bool power_api_handle(sb_Event *event, const char *token_path, int (*request_pow
         return false;
 
     sb_Stream *stream = event->stream;
+    char browser_header[2];
     if (strcmp(event->method, "POST") != 0) {
         sb_send_status(stream, 405, "Method Not Allowed");
         sb_send_header(stream, "Allow", "POST");
-    } else if (!authorized(stream, token_path)) {
-        sb_send_status(stream, 401, "Unauthorized");
-        sb_send_header(stream, "WWW-Authenticate", "Bearer");
+    /* Browser requests can originate from a page open on the allowed host. */
+    } else if (sb_get_header(stream, "Origin", browser_header, sizeof(browser_header)) != SB_ENOTFOUND ||
+               sb_get_header(stream, "Sec-Fetch-Site", browser_header, sizeof(browser_header)) != SB_ENOTFOUND ||
+               !controller_matches(event->address, controller_path)) {
+        sb_send_status(stream, 403, "Forbidden");
     } else {
         int result = request_power(restart);
         sb_send_status(stream, result ? 503 : 202, result ? "Service Unavailable" : "Accepted");

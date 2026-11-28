@@ -227,7 +227,7 @@ int console_share_request(sb_Event *event)
     if (event->type != SB_EV_REQUEST)
         return SB_RES_OK;
     const struct console_share *share = event->udata;
-    if (power_api_handle(event, share->token_path, share->power))
+    if (power_api_handle(event, share->controller_path, share->power))
         return SB_RES_OK;
 
     sb_Stream *stream = event->stream;
@@ -351,7 +351,7 @@ static int ps4_power(bool restart)
 
 static struct console_share share = {
     "/user/app", "/user/patch", "/user/addcont",
-    "/data/rpi-downloads.txt", "/data/rpi-power-token", ps4_power
+    "/data/rpi-downloads.txt", "/data/rpi-power-host", ps4_power
 };
 static const sb_Options options = {
     .handler = console_share_request, .udata = &share,
@@ -361,7 +361,7 @@ static sb_Server *listener;
 
 void console_share_update(bool connected, bool address_changed)
 {
-    if (!connected || (access(share.allowlist, R_OK) != 0 && access(share.token_path, R_OK) != 0)) {
+    if (!connected || (access(share.allowlist, R_OK) != 0 && access(share.controller_path, R_OK) != 0)) {
         if (listener && listener->sockfd >= 0)
             sb_suspend_listener(listener);
         return;
