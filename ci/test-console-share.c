@@ -1,6 +1,7 @@
 #include "console_share.h"
 
 #include <stdio.h>
+#include <string.h>
 #include <orbis/libkernel.h>
 #include <unistd.h>
 
@@ -20,6 +21,18 @@ static int power(bool restart)
     return restart ? 0 : -7;
 }
 
+static int shared_request(sb_Event *event)
+{
+    int result;
+    if (console_share_handle(event, event->udata, &result))
+        return result;
+    if (event->type != SB_EV_REQUEST)
+        return SB_RES_OK;
+    if (!strcmp(event->path, "/api/install"))
+        return sb_writef(event->stream, "installer route");
+    return sb_send_status(event->stream, 404, "Not Found");
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 6)
@@ -28,7 +41,7 @@ int main(int argc, char **argv)
     snprintf(port, sizeof(port), "%u", 20000 + (unsigned)getpid() % 40000);
     struct console_share share = {argv[1], argv[2], argv[3], argv[4], argv[5], power};
     sb_Options options = {
-        .handler = console_share_request, .udata = &share,
+        .handler = shared_request, .udata = &share,
         .host = "127.0.0.1", .port = port
     };
     sb_Server *server = sb_new_server(&options);

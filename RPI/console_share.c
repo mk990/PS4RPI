@@ -1,6 +1,5 @@
 #include "console_share.h"
 #include "power_api.h"
-#include "KPutil.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -222,14 +221,8 @@ static int send_package(sb_Stream *stream, int fd, const char *filename, bool he
     return sb_send_file_fd(stream, fd, (off_t)first, partial ? (off_t)(last - first + 1) : size, head);
 }
 
-int console_share_request(sb_Event *event)
+static int serve_packages(sb_Event *event, const struct console_share *share)
 {
-    if (event->type != SB_EV_REQUEST)
-        return SB_RES_OK;
-    const struct console_share *share = event->udata;
-    if (power_api_handle(event, share->controller_path, share->power))
-        return SB_RES_OK;
-
     sb_Stream *stream = event->stream;
     bool head = strcmp(event->method, "HEAD") == 0;
     if (!head && strcmp(event->method, "GET") != 0) {
@@ -349,45 +342,24 @@ static int ps4_power(bool restart)
     return request ? request(0) : -1;
 }
 
-static struct console_share share = {
-    "/user/app", "/user/patch", "/user/addcont",
-    "/data/rpi-downloads.txt", "/data/rpi-power-host", ps4_power
-};
-static const sb_Options options = {
-    .handler = console_share_request, .udata = &share,
-    .port = "12000", .max_request_size = "32768", .max_lifetime = "120000"
-};
-static sb_Server *listener;
-
-void console_share_update(bool connected, bool address_changed)
+bool console_share_handle(sb_Event *event, const struct console_share *share, int *result)
 {
-    if (!connected || (access(share.allowlist, R_OK) != 0 && access(share.controller_path, R_OK) != 0)) {
-        if (listener && listener->sockfd >= 0)
-            sb_suspend_listener(listener);
-        return;
+    static const struct console_share default_share = {
+        "/user/app", "/user/patch", "/user/addcont",
+        "/data/rpi-downloads.txt", "/data/rpi-power-host", ps4_power
+    };
+    if (event->type != SB_EV_REQUEST)
+        return false;
+    if (!share)
+        share = &default_share;
+    if (power_api_handle(event, share->controller_path, share->power)) {
+        *result = SB_RES_OK;
+        return true;
     }
-    if (!listener) {
-        listener = sb_new_server(&options);
-        if (listener)
-            Notify("RPI\nPS4 downloads and power API on port 12000");
-    } else if (address_changed || listener->sockfd < 0) {
-        sb_reopen_listener(listener, NULL, options.port);
-    }
-}
-
-void console_share_poll(void)
-{
-    if (!listener || listener->sockfd < 0)
-        return;
-    int result = sb_poll_server(listener);
-    if (result == SB_EFAILURE || result == SB_EBADSTATE)
-        sb_suspend_listener(listener);
-}
-
-void console_share_stop(void)
-{
-    if (listener) {
-        sb_close_server(listener);
-        listener = NULL;
-    }
+    const char *path = event->path;
+    if (strcmp(path, "/") != 0 && strcmp(path, "/api/packages") != 0 &&
+        strncmp(path, "/CUSA", 5) != 0)
+        return false;
+    *result = serve_packages(event, share);
+    return true;
 }

@@ -1,9 +1,6 @@
 /* Exercise the real accept loop with a cached address and listener failures. */
 #include "../RPI/server.c"
 
-void console_share_update(bool connected, bool address_changed) {}
-void console_share_poll(void) {}
-
 static unsigned ticks, reopen_calls, suspend_calls, polls;
 static bool saw_offline, saw_new_ip;
 void KernelPrintOut(const char* fmt, ...) {}

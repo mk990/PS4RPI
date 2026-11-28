@@ -49,12 +49,12 @@ in a notification. Version 1.06 explicitly dismisses the launch image after
 submitting the first dashboard frame. Display startup and presentation diagnostics
 are saved to `/data/rpi-video.log` (replaced each launch), readable over FTP.
 
-## PS4 package downloads on port 12000
+## PS4 package downloads on port 12800
 
 To share installed packages, put one title ID per line in
 `/data/rpi-downloads.txt` on the PS4. While RPI is open, visit
-`http://PS4-IP:12000/` from your computer to see the available downloads.
-For example, `http://PS4-IP:12000/CUSA12345` streams the existing
+`http://PS4-IP:12800/` from your computer to see the available downloads.
+For example, `http://PS4-IP:12800/CUSA12345` streams the existing
 `/user/app/CUSA12345/app.pkg`. The server supports GET, HEAD, and single byte
 ranges for resuming downloads. The same title's readable update PKGs under
 `/user/patch/<CUSA>/` and add-on packages under
@@ -65,11 +65,10 @@ transfer if the package still has the same ETag.
 ## Remote shutdown and restart
 
 Save the IPv4 address of the computer that will send power commands in
-`/data/rpi-power-host` on the console. Use port 12000 on PS4 and port 12800
-on PS5. From that computer, send a POST to `/api/shutdown` or `/api/restart`.
+`/data/rpi-power-host` on the console. Use port 12800 on both PS4 and PS5. From that computer, send a POST to `/api/shutdown` or `/api/restart`.
 
 ```sh
-curl -X POST http://PS4-IP:12000/api/restart
+curl -X POST http://PS4-IP:12800/api/restart
 ```
 
 Remove `/data/rpi-power-host` to disable power requests. The system can

@@ -12,7 +12,5 @@ struct console_share {
     int (*power)(bool restart);
 };
 
-int console_share_request(sb_Event *event);
-void console_share_update(bool connected, bool address_changed);
-void console_share_poll(void);
-void console_share_stop(void);
+/* A null share uses the console's default paths. */
+bool console_share_handle(sb_Event *event, const struct console_share *share, int *result);

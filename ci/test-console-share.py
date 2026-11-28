@@ -41,6 +41,7 @@ with tempfile.TemporaryDirectory() as temp:
                 finally:
                     conn.close()
 
+            assert request("POST", "/api/install")[2] == b"installer route"
             status, _, index = request("GET", "/")
             assert status == 200 and b"/CUSA00001" in index
             for path in ("/CUSA00002", "/CUSA00003", "/CUSA00004", "/%2e%2e/token"):
