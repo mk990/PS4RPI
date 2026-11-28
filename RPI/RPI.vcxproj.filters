@@ -27,6 +27,12 @@
     <ClCompile Include="sfo.c">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="console_share.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
+    <ClCompile Include="power_api.c">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="server.c">
       <Filter>Source Files</Filter>
     </ClCompile>
@@ -72,6 +78,12 @@
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="sfo.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="console_share.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
+    <ClInclude Include="power_api.h">
       <Filter>Header Files</Filter>
     </ClInclude>
     <ClInclude Include="server.h">

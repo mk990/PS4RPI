@@ -249,7 +249,7 @@ int main(void) {
     /* A failed file read used to turn -1 into a huge unsigned send length. */
     int pair[2];
     assert(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
-    sb_Stream stream = { .sockfd = pair[0], .send_fd = open("/", O_RDONLY) };
+    sb_Stream stream = { .sockfd = pair[0], .send_fd = open("/", O_RDONLY), .send_remaining = 1 };
     assert(stream.send_fd >= 0);
     assert(sb_stream_send(&stream) == SB_EFAILURE && stream.send_buf.len == 0);
     close(stream.send_fd);

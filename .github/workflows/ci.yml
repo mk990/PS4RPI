@@ -22,15 +22,49 @@ jobs:
       - name: Run stability regressions with memory sanitizers
         run: ./ci/runtime-check.sh
 
+  ps5:
+    name: PS5 ELF build and tests
+    runs-on: ubuntu-latest
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Clang and LLD
+        run: sudo apt-get update && sudo apt-get install -y clang lld
+
+      - name: Cache pinned PS5 SDK
+        uses: actions/cache@v5
+        with:
+          path: ps5/.deps/PS5SDK
+          key: ps5-sdk-${{ hashFiles('ps5/fetch-sdk.sh') }}
+
+      - name: Build and test
+        run: |
+          make -C ps5 -j"$(nproc)"
+          make -C ps5 check
+
+      - name: Upload PS5 ELF
+        id: upload
+        uses: actions/upload-artifact@v7
+        with:
+          path: ps5/RPI-PS5.elf
+          archive: false
+          if-no-files-found: error
+
   build:
     name: Package build
     runs-on: ubuntu-latest
+    outputs:
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
     # The toolchain is fetched from a third-party release, so a change in its
     # asset layout should report rather than block on a branch push. A tag is
     # a release, so there it has to gate instead.
     continue-on-error: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v7
 
@@ -110,23 +144,52 @@ jobs:
       # so the download is the package itself. It takes a single file, which
       # is what the build produces, and names the artifact after it.
       - name: Upload package
+        id: upload
         uses: actions/upload-artifact@v7
         with:
           path: '*.pkg'
           archive: false
-          if-no-files-found: warn
+          if-no-files-found: error
 
-      - name: Publish release
-        if: startsWith(github.ref, 'refs/tags/v')
+  release:
+    name: Publish PS4 and PS5 release
+    needs: [syntax, build, ps5]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency: release-${{ github.ref }}
+    steps:
+      - name: Download PS4 package
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          path: release/ps4
+
+      - name: Download PS5 ELF
+        uses: actions/download-artifact@v8
+        with:
+          artifact-ids: ${{ needs.ps5.outputs.artifact-id }}
+          path: release/ps5
+
+      - name: Publish binaries and checksums
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        working-directory: release
         run: |
           set -eu
           tag=$GITHUB_REF_NAME
-          pkg=$(ls -1 ./*.pkg | head -1)
-          asset="RPI-$tag.pkg"
-          cp "$pkg" "$asset"
-          # Re-running the workflow for a tag should refresh the asset rather
-          # than fail on the release that already exists.
-          gh release create "$tag" "$asset" --title "RPI $tag" --generate-notes \
-            || gh release upload "$tag" "$asset" --clobber
+          ps4="RPI-$tag.pkg"
+          ps5="RPI-PS5-$tag.elf"
+          set -- ps4/*.pkg
+          test "$#" -eq 1
+          cp -- "$1" "$ps4"
+          cp -- ps5/RPI-PS5.elf "$ps5"
+          sha256sum "$ps4" "$ps5" > SHA256SUMS
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$ps4" "$ps5" SHA256SUMS --clobber
+          else
+            gh release create "$tag" "$ps4" "$ps5" SHA256SUMS \
+              --verify-tag --title "RPI $tag" --generate-notes
+          fi

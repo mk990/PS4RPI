@@ -43,7 +43,7 @@ for path in "$src"/*.c; do
     *" $file "*) printf '%-14s skipped\n' "$file"; continue ;;
   esac
 
-  if out=$($CC -fsyntax-only -std=gnu99 -I"$src" -I"$stubs" $warnings "$path" 2>&1) && [ -z "$out" ]; then
+  if out=$($CC -fsyntax-only -std=gnu99 -iquote "$src" -I"$stubs" $warnings "$path" 2>&1) && [ -z "$out" ]; then
     printf '%-14s ok\n' "$file"
   else
     printf '%-14s FAILED\n' "$file"

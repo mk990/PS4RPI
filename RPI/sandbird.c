@@ -545,14 +545,18 @@ send_data:
     /* Read chunk, write to stream and continue sending */
     int err = sb_buffer_reserve(&st->send_buf, 8192);
     if (err) return err;
-    ssize_t nread = read(st->send_fd, st->send_buf.s, st->send_buf.cap);
+    size_t size = st->send_remaining < 8192 ? (size_t)st->send_remaining : 8192;
+    ssize_t nread = size ? read(st->send_fd, st->send_buf.s, size) : 0;
     if (nread < 0) {
       if (errno == EINTR) return SB_ESUCCESS;
       sb_stream_close(st);
       return SB_EFAILURE;
     }
     st->send_buf.len = (size_t)nread;
-    if (st->send_buf.len > 0) goto send_data;
+    if (nread > 0) {
+      st->send_remaining -= nread;
+      goto send_data;
+    }
 
     /* Reached end of file */
     close(st->send_fd);
@@ -607,46 +611,36 @@ int sb_send_header(sb_Stream *st, const char *field, const char *val) {
 }
 
 
-int sb_send_file(sb_Stream *st, const char *filename) {
-  int err;
+int sb_send_file_fd(sb_Stream *st, int fd, off_t offset, off_t length, bool headers_only) {
   char buf[32];
-  struct stat stbuf;
-  off_t file_size;
-  int fd = -1;
-  if (st->state > STATE_SENDING_HEADER) {
-    return SB_EBADSTATE;
+  if (st->state > STATE_SENDING_HEADER || offset < 0 || length < 0 ||
+      (!headers_only && lseek(fd, offset, SEEK_SET) != offset)) {
+    close(fd);
+    return SB_EBADRESULT;
   }
-  /* Try to open file */
-  fd = open(filename, O_RDONLY);
-  if (fd < 0) return SB_ECANTOPEN;
-
-  /* Get file size and write headers */
-  if (fstat(fd, &stbuf) < 0 || !S_ISREG(stbuf.st_mode)) {
-    err = SB_EBADRESULT;
-    goto fail;
+  snprintf(buf, sizeof(buf), "%llu", (unsigned long long)length);
+  int err = sb_send_header(st, "Content-Length", buf);
+  if (!err) err = sb_stream_finalize_header(st);
+  if (err || headers_only) {
+    close(fd);
+    return err;
   }
-  /* The bundled OpenOrbis stat layout misreads st_size as the block count.
-     Obtain the byte length from this open file and rewind before streaming.
-     A short Content-Length makes BGFT parse only a prefix of the manifest. */
-  file_size = lseek(fd, 0, SEEK_END);
-  if (file_size < 0 || lseek(fd, 0, SEEK_SET) != 0) {
-    err = SB_EBADRESULT;
-    goto fail;
-  }
-  snprintf(buf, sizeof(buf), "%" PRIuMAX, (uintmax_t)file_size);
-  err = sb_send_header(st, "Content-Length", buf);
-  if (err) goto fail;
-  err = sb_stream_finalize_header(st);
-  if (err) goto fail;
-
-  /* Set stream's file descriptor and state */
   st->send_fd = fd;
+  st->send_remaining = length;
   st->state = STATE_SENDING_FILE;
   return SB_ESUCCESS;
+}
 
-fail:
-  if (fd >= 0) close(fd);
-  return err;
+int sb_send_file(sb_Stream *st, const char *filename) {
+  if (st->state > STATE_SENDING_HEADER) return SB_EBADSTATE;
+  int fd = open(filename, O_RDONLY);
+  if (fd < 0) return SB_ECANTOPEN;
+
+  struct stat stbuf;
+  /* OpenOrbis stat may misread st_size. Use the size of the open file. */
+  off_t length = fstat(fd, &stbuf) == 0 && S_ISREG(stbuf.st_mode)
+               ? lseek(fd, 0, SEEK_END) : -1;
+  return sb_send_file_fd(st, fd, 0, length, false);
 }
 
 

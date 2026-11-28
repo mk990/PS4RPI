@@ -49,7 +49,40 @@ in a notification. Version 1.06 explicitly dismisses the launch image after
 submitting the first dashboard frame. Display startup and presentation diagnostics
 are saved to `/data/rpi-video.log` (replaced each launch), readable over FTP.
 
+## PS4 package downloads on port 12000
+
+To share installed packages, put one title ID per line in
+`/data/rpi-downloads.txt` on the PS4. While RPI is open, visit
+`http://PS4-IP:12000/` from your computer to see the available downloads.
+For example, `http://PS4-IP:12000/CUSA12345` streams the existing
+`/user/app/CUSA12345/app.pkg`. The server supports GET, HEAD, and single byte
+ranges for resuming downloads. The same title's readable update PKGs under
+`/user/patch/<CUSA>/` and add-on packages under
+`/user/addcont/<CUSA>/<add-on>/ac.pkg` appear alongside the base game.
+`ps3mgr` reads the catalog at `/api/packages` and can resume an interrupted
+transfer if the package still has the same ETag.
+
+## Remote shutdown and restart
+
+Generate a token with `openssl rand -hex 32` and save the 64 hex characters
+in `/data/rpi-power-token` on the console. Use port 12000 on PS4 and port
+12800 on PS5. Send a POST to `/api/shutdown` or `/api/restart` with the
+token in the `Authorization: Bearer` header.
+
+```sh
+curl -X POST -H "Authorization: Bearer $RPI_POWER_TOKEN" \
+  http://PS4-IP:12000/api/restart
+```
+
+Remove the token file to disable power requests. Keep this listener on a
+trusted LAN because the token travels over HTTP. The system can disconnect
+the console before the HTTP response arrives.
+
 ## Building
+
+The root Makefile builds the PS4 package. To build the separate PS5 homebrew
+ELF, run `make -C ps5`. See the [PS5 build and install guide](ps5/README.md)
+for loader requirements and the supported API routes.
 
 A visual studio project has been included for building on Windows. On Linux, a makefile has been included.
 
@@ -98,8 +131,9 @@ LD_LIBRARY_PATH=/path/to/openssl-1.1/lib make
 
 ### Releases
 
-Pushing a `v*` tag builds the package in CI and publishes it as a GitHub release
-asset named `RPI-<tag>.pkg`:
+Pushing a `v*` tag builds and tests both targets in CI. The GitHub release
+contains `RPI-<tag>.pkg`, `RPI-PS5-<tag>.elf`, and `SHA256SUMS`.
+Download all three files and run `sha256sum -c SHA256SUMS` to verify the binaries.
 
 ```bash
 git tag v1.02 && git push origin v1.02
@@ -114,7 +148,7 @@ goes the other way and tags the current commit as `v$(VERSION)`:
 make tag && git push origin v1.04
 ```
 
-Every other push uploads the same package as a build artifact instead,
+Every other push uploads separate PS4 and PS5 build artifacts,
 downloadable from the run's page for 90 days.
 
 ### Other make targets

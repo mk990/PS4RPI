@@ -23,3 +23,7 @@ $CC $flags -mllvm -asan-globals=0 -ffunction-sections -fdata-sections -Wl,--gc-s
 "$build/reconnect"
 $CC $flags -pthread -I"$root/RPI" -I"$root/ci/stubs" "$root/ci/test-video.c" -o "$build/video"
 "$build/video"
+$CC $flags -iquote "$root/RPI" -I"$root/ps5/compat" -I"$root/ci/stubs" \
+    "$root/ci/test-console-share.c" "$root/RPI/console_share.c" "$root/RPI/power_api.c" \
+    "$root/RPI/sandbird.c" -pthread -o "$build/console-share"
+python3 "$root/ci/test-console-share.py" "$build/console-share"

@@ -13,6 +13,7 @@
 #include <stdarg.h>
 #include <stdbool.h>
 #include <time.h>
+#include <sys/types.h>
 #include <stdio.h>
 #include <pthread.h>
 
@@ -61,6 +62,7 @@ struct sb_Stream {
   sb_Socket sockfd;           /* Socket for this streams connection */
   sb_Buffer recv_buf;         /* Data received from client */
   sb_Buffer send_buf;         /* Data waiting to be sent to client */
+  off_t send_remaining;       /* Bytes left in this file response */
   int send_fd;                /* File descriptor currently being sent to client */
   pthread_t thr;              /* Processing thread */
   sb_Stream *next;            /* Next stream in linked list */
@@ -118,6 +120,8 @@ int sb_poll_server(sb_Server *srv);
 int sb_send_status(sb_Stream *st, int code, const char *msg);
 int sb_send_header(sb_Stream *st, const char *field, const char *val);
 int sb_send_file(sb_Stream *st, const char *filename);
+/* Takes ownership of fd, including on failure. */
+int sb_send_file_fd(sb_Stream *st, int fd, off_t offset, off_t length, bool headers_only);
 int sb_write(sb_Stream *st, const void *data, size_t len);
 int sb_vwritef(sb_Stream *st, const char *fmt, va_list args);
 int sb_writef(sb_Stream *st, const char *fmt, ...);

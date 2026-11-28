@@ -69,6 +69,8 @@ del /s /q /f $(IntDir)\*.oelf</NMakeCleanCommandLine>
     <ClCompile Include="net.c" />
     <ClCompile Include="pkg.c" />
     <ClCompile Include="sandbird.c" />
+    <ClCompile Include="console_share.c" />
+    <ClCompile Include="power_api.c" />
     <ClCompile Include="server.c" />
     <ClCompile Include="sfo.c" />
     <ClCompile Include="tiny-json.c" />
@@ -88,6 +90,8 @@ del /s /q /f $(IntDir)\*.oelf</NMakeCleanCommandLine>
     <ClInclude Include="net.h" />
     <ClInclude Include="pkg.h" />
     <ClInclude Include="sandbird.h" />
+    <ClInclude Include="console_share.h" />
+    <ClInclude Include="power_api.h" />
     <ClInclude Include="server.h" />
     <ClInclude Include="sfo.h" />
     <ClInclude Include="syscalls.h" />

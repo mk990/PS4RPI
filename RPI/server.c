@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 
 #include "server.h"
+#include "console_share.h"
 #include "tv.h"
 #include "net.h"
 #include "installer.h"
@@ -240,6 +241,7 @@ bool server_listen(void) {
 				reopen_listener = sb_reopen_listener(s_server, NULL, port) != SB_RES_OK;
 				if (reopen_listener) EPRINTF("Unable to reopen RPI listener; retrying.\n");
 			}
+			console_share_update(ready, changed);
 			connected = ready;
 		}
 		/* A failure here is a connection that was accepted and then dropped,
@@ -254,6 +256,8 @@ bool server_listen(void) {
 				reopen_listener = true;
 			}
 		}
+
+		if (connected) console_share_poll();
 
 		/* The listening socket is non-blocking, so sb_poll_server returns the
 		   moment nothing is waiting to be accepted. Without a pause here the
@@ -271,6 +275,7 @@ void server_stop(void) {
 		return;
 	}
 
+	console_share_stop();
 	sb_close_server(s_server);
 	s_server = NULL;
 
