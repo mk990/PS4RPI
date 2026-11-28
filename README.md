@@ -51,9 +51,10 @@ are saved to `/data/rpi-video.log` (replaced each launch), readable over FTP.
 
 ## PS4 package downloads on port 12800
 
-To share installed packages, put one title ID per line in
-`/data/rpi-downloads.txt` on the PS4. While RPI is open, visit
-`http://PS4-IP:12800/` from your computer to see the available downloads.
+Open RPI and visit `http://PS4-IP:12800/` in a browser on your LAN. RPI
+discovers installed CUSA games in `/user/app` and serves the packages over HTTP.
+To restrict sharing to selected games, put one CUSA ID per line in the optional
+`/data/rpi-downloads.txt`. An empty file disables all package downloads.
 For example, `http://PS4-IP:12800/CUSA12345` streams the existing
 `/user/app/CUSA12345/app.pkg`. The server supports GET, HEAD, and single byte
 ranges for resuming downloads. The same title's readable update PKGs under
@@ -64,15 +65,15 @@ transfer if the package still has the same ETag.
 
 ## Remote shutdown and restart
 
-Save the IPv4 address of the computer that will send power commands in
-`/data/rpi-power-host` on the console. Use port 12800 on both PS4 and PS5. From that computer, send a POST to `/api/shutdown` or `/api/restart`.
+Both consoles accept a plain POST on port 12800 from any client that can
+reach RPI.
 
 ```sh
-curl -X POST http://PS4-IP:12800/api/restart
+curl -i -X POST http://CONSOLE-IP:12800/api/shutdown
+curl -i -X POST http://CONSOLE-IP:12800/api/restart
 ```
 
-Remove `/data/rpi-power-host` to disable power requests. The system can
-disconnect the console before the HTTP response arrives.
+The console can disconnect before the HTTP response arrives.
 
 ## Building
 

@@ -1,4 +1,4 @@
-"""Test PS4 package downloads and controller IP matching over real HTTP sockets."""
+"""Test PS4 package downloads and remote power routes over real HTTP sockets."""
 import http.client
 from pathlib import Path
 import subprocess
@@ -25,9 +25,8 @@ with tempfile.TemporaryDirectory() as temp:
     (dlc / "CUSA00001/TEST-DLC/ac.pkg").write_bytes(b"add-on")
     allowlist = folder / "list"
     allowlist.write_text("CUSA00001\r\nCUSA00003\nCUSA00004\n../../outside\n")
-    controller_path = folder / "controller"
 
-    with subprocess.Popen([sys.argv[1], apps, patches, dlc, allowlist, controller_path],
+    with subprocess.Popen([sys.argv[1], apps, patches, dlc, allowlist],
                           stdout=subprocess.PIPE, text=True) as process:
         try:
             port = int(process.stdout.readline())
@@ -68,22 +67,32 @@ with tempfile.TemporaryDirectory() as temp:
             assert request("GET", "/CUSA00001", {"Range": "bytes=5-"})[2] == data[5:]
             assert request("GET", "/CUSA00001", {"Range": "bytes=200-"})[0] == 416
             assert request("POST", "/CUSA00001")[0] == 405
-            assert request("POST", "/api/restart")[0] == 403
-            controller_path.write_text("127.0.0.2\n")
-            assert request("POST", "/api/shutdown", {"X-Forwarded-For": "127.0.0.2"})[0] == 403
-            controller_path.write_text("127.0.0.1\nextra\n")
-            assert request("POST", "/api/restart")[0] == 403
-            controller_path.write_text("127.0.0.1\r\n")
-            assert request("GET", "/api/restart")[0] == 405
-            assert request("POST", "/api/shutdown", {"Origin": "http://other.example"})[0] == 403
-            assert request("POST", "/api/shutdown", {"Sec-Fetch-Site": "cross-site"})[0] == 403
-            assert request("POST", "/api/restart")[0] == 202
-            assert request("POST", "/api/shutdown")[0] == 503
-            allowlist.unlink()
+            for path in ("/api/restart", "/api/shutdown"):
+                status, headers, _ = request("GET", path)
+                assert status == 405 and headers["Allow"] == "POST"
+            assert request("POST", "/api/restart")[::2] == (202, b'{"status":"success"}')
+            assert request("POST", "/api/shutdown", {"Origin": "http://other.example",
+                           "Sec-Fetch-Site": "cross-site"})[::2] == (503, b'{"status":"fail","error_code":-7}')
+            allowlist.write_text("")
             assert request("GET", "/CUSA00001")[0] == 404
+            assert request("GET", "/api/packages")[2] == b"rpi-ps4-packages-v1\nend\n"
+            allowlist.unlink()
+            status, _, body = request("GET", "/api/packages")
+            assert status == 200
+            assert set(body.decode().splitlines()[1:-1]) == {
+                "CUSA00001\tbase\t/CUSA00001", "CUSA00002\tbase\t/CUSA00002",
+                "CUSA00001\tpatch\t/CUSA00001/patch/patch.pkg", "CUSA00001\tdlc\t/CUSA00001/dlc/TEST-DLC",
+            }
+            assert request("GET", "/CUSA00002", {"Range": "bytes=0-1"})[2] == b"un"
+            assert b"/CUSA00002" in request("GET", "/")[2]
+            assert request("HEAD", "/api/packages")[::2] == (200, b"")
+            for path in ("/CUSA00003", "/CUSA00004", "/CUSA00001/patch/patch2.pkg"):
+                assert request("GET", path)[0] == 404
+            apps.rename(folder / "unavailable")
+            assert request("GET", "/api/packages")[0] == 503
             assert process.poll() is None
         finally:
             process.terminate()
             calls = process.communicate(timeout=5)[0].splitlines()
         assert calls == ["restart", "shutdown"], calls
-print("PS4 package sharing and remote controller IP matching passed")
+print("PS4 package sharing and remote power routes passed")

@@ -25,7 +25,7 @@ static int ps5_power(bool restart)
 
 static int ps5_request(sb_Event *event)
 {
-    if (power_api_handle(event, "/data/rpi-power-host", ps5_power))
+    if (power_api_handle(event, ps5_power))
         return SB_RES_OK;
     return rpi_request(event);
 }

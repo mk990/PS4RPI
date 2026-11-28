@@ -42,7 +42,12 @@ static int handler(sb_Event* event) {
         atomic_store(&handler_entered, 1);
         pause_ms(150);
     }
-    if (strcmp(event->path, "/file") == 0) return sb_send_file(event->stream, file_path);
+    if (strcmp(event->path, "/file") == 0) {
+        int send_buffer = 16384;
+        assert(setsockopt(event->stream->sockfd, SOL_SOCKET, SO_SNDBUF,
+                          &send_buffer, sizeof(send_buffer)) == 0);
+        return sb_send_file(event->stream, file_path);
+    }
     return sb_writef(event->stream, "ok %zu %llu", (size_t)123, 9876543210ULL);
 }
 
@@ -122,6 +127,7 @@ static void request_file(sb_Server* server, size_t size) {
     assert(sb_poll_server(server) == SB_RES_OK);
     char* response = calloc(size + 4096, 1);
     assert(response);
+    if (size > 32768) pause_ms(25);
     size_t received = 0;
     for (;;) {
         ssize_t n = recv(fd, response + received, size + 4095 - received, 0);
@@ -198,6 +204,7 @@ int main(void) {
 
     request_file(server, 331); /* Manifest, with a bogus 8-byte stat size. */
     request_file(server, 20000); /* Icon spanning multiple read buffers. */
+    request_file(server, 4 * 1024 * 1024); /* Package larger than the socket buffers. */
     request_file(server, 0);
 
     request(server, "GET / HTTP/1.1\r\n\r\n", 1);

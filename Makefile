@@ -1,11 +1,11 @@
 # Package metadata.
 TITLE       := RPI
-VERSION     := 1.16
+VERSION     := 1.23
 TITLE_ID    := KPBR01111
 CONTENT_ID  := IV0000-KPBR01111_00-AAAAAAAAAAAAAAAA
 
 # Libraries linked into the ELF.
-LIBS        := -lc -lkernel -lc++ -lSceUserService -lSceSystemService -lSceNet -lSceHttp -lSceBgft -lSceAppInstUtil -lSceSsl -lSceSysmodule -lSceNetCtl -lSceNpUtility -lSceNpCommon -lSceVideoOut
+LIBS        := -lc -lkernel -lc++ -lSceUserService -lSceSystemService -lSceSystemServicePowerControl -lSceNet -lSceHttp -lSceBgft -lSceAppInstUtil -lSceSsl -lSceSysmodule -lSceNetCtl -lSceNpUtility -lSceNpCommon -lSceVideoOut
 
 # Additional compile flags.
 #EXTRAFLAGS  :=

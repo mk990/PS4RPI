@@ -16,6 +16,7 @@
 #include <errno.h>
 #include <ctype.h>
 #include <limits.h>
+#include <poll.h>
 #include <pthread.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -381,7 +382,6 @@ static void sb_stream_destroy(sb_Stream *st) {
   sb_stream_emit(st, &e);
 
   /* Clean up */
-  shutdown(st->sockfd, SHUT_RDWR);
   close(st->sockfd);
   if (st->send_fd >= 0) {
     close(st->send_fd);
@@ -518,19 +518,42 @@ handle_request:
 }
 
 
+static ssize_t sb_send_pending(sb_Stream *st) {
+  int64_t deadline = 0;
+  int flags = MSG_DONTWAIT;
+#ifdef MSG_NOSIGNAL
+  flags |= MSG_NOSIGNAL;
+#endif
+  for (;;) {
+    ssize_t sent = send(st->sockfd, st->send_buf.s, st->send_buf.len, flags);
+    if (sent >= 0) return sent;
+    if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) return -1;
+
+    int wait_ms = -1;
+    if (st->server->timeout) {
+      struct timespec now;
+      if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return -1;
+      int64_t now_ms = (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+      if (!deadline) deadline = now_ms + st->server->timeout;
+      int64_t remaining = deadline - now_ms;
+      if (remaining <= 0) return -1;
+      wait_ms = remaining > INT_MAX ? INT_MAX : (int)remaining;
+    }
+    struct pollfd socket = { .fd = st->sockfd, .events = POLLOUT };
+    int ready = poll(&socket, 1, wait_ms);
+    if (ready < 0 && errno == EINTR) continue;
+    if (ready <= 0 || !(socket.revents & POLLOUT) ||
+        (socket.revents & (POLLERR | POLLHUP | POLLNVAL))) return -1;
+  }
+}
+
+
 static int sb_stream_send(sb_Stream *st) {
   if (st->send_buf.len > 0) {
-    int sz;
-
-    /* Send data */
+    ssize_t sz;
 send_data:
-#ifdef MSG_NOSIGNAL
-    sz = send(st->sockfd, st->send_buf.s, st->send_buf.len, MSG_NOSIGNAL);
-#else
-    sz = send(st->sockfd, st->send_buf.s, st->send_buf.len, 0);
-#endif
+    sz = sb_send_pending(st);
     if (sz <= 0) {
-      if (sz < 0 && errno == EINTR) return SB_ESUCCESS;
       sb_stream_close(st);
       return SB_ESUCCESS;
     }

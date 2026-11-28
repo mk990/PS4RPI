@@ -5,7 +5,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <inttypes.h>
-#include <orbis/libkernel.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -52,51 +52,111 @@ static bool pkg_name(const char *name)
     return length > 4 && safe_component(name) && strcasecmp(name + length - 4, ".pkg") == 0;
 }
 
-static int open_directory(int parent, const char *name)
+static bool child_path(char path[PATH_MAX], const char *parent, const char *name)
 {
-    return openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW, 0);
+    int n = snprintf(path, PATH_MAX, "%s/%s", parent, name);
+    return n >= 0 && n < PATH_MAX;
 }
 
-static int open_title(const char *root, const char *id)
+static DIR *child_directory(int fd)
 {
-    int parent = open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW, 0);
-    if (parent < 0)
+    if (fd < 0)
+        return NULL;
+    DIR *dir = fdopendir(fd);
+    if (!dir)
+        close(fd);
+    return dir;
+}
+
+static DIR *open_root(const char *path)
+{
+    return child_directory(open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK));
+}
+
+/* Look up the entry in an open parent directory. Absolute opens also work
+   with console filesystems that reject descriptor-relative opens. Match the
+   opened inode to the directory entry before serving any bytes. */
+static int open_entry(DIR *parent, const struct dirent *entry, const char *path, bool directory)
+{
+    struct stat st, parent_st;
+    int flags = O_RDONLY | O_NOFOLLOW | O_NONBLOCK;
+    int fd = open(path, flags);
+    if (fd < 0)
         return -1;
-    int directory = open_directory(parent, id);
-    close(parent);
-    return directory;
-}
-
-static int open_regular(int directory, const char *name)
-{
-    int fd = openat(directory, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK, 0);
-    if (fd >= 0) {
-        struct stat st;
-        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
-            close(fd);
-            return -1;
-        }
+#if defined(__FreeBSD__) && defined(d_fileno)
+    /* The OpenOrbis header declares d_fileno, then aliases it to d_ino. */
+#undef d_fileno
+    ino_t ino = entry->d_fileno;
+#else
+    ino_t ino = entry->d_ino;
+#endif
+    if (fstat(fd, &st) == 0 && fstat(dirfd(parent), &parent_st) == 0 &&
+        ino && st.st_ino == ino && st.st_dev == parent_st.st_dev &&
+        (directory ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode)))
+        return fd;
+    close(fd);
+    /* Mount points can legitimately have a different device or inode. */
+    fd = openat(dirfd(parent), entry->d_name, flags);
+    if (fd >= 0 && (fstat(fd, &st) != 0 ||
+                    !(directory ? S_ISDIR(st.st_mode) : S_ISREG(st.st_mode)))) {
+        close(fd);
+        return -1;
     }
     return fd;
 }
 
-static int open_dlc(int title, const char *name)
+static int find_entry(DIR *parent, const char *path, const char *name, bool directory)
 {
-    int directory = open_directory(title, name);
-    if (directory < 0)
+    struct dirent *entry;
+    while ((entry = readdir(parent)) != NULL)
+        if (strcmp(entry->d_name, name) == 0)
+            return open_entry(parent, entry, path, directory);
+    return -1;
+}
+
+static DIR *open_title(const char *root, const char *id, char path[PATH_MAX])
+{
+    if (!child_path(path, root, id))
+        return NULL;
+    DIR *parent = open_root(root);
+    if (!parent)
+        return NULL;
+    int fd = find_entry(parent, path, id, true);
+    closedir(parent);
+    return child_directory(fd);
+}
+
+static int open_package_entry(DIR *dir, const struct dirent *entry, const char *title_path, bool dlc)
+{
+    char path[PATH_MAX], file[PATH_MAX];
+    if (!child_path(path, title_path, entry->d_name))
         return -1;
-    int fd = open_regular(directory, "ac.pkg");
-    close(directory);
+    int fd = open_entry(dir, entry, path, dlc);
+    if (!dlc)
+        return fd;
+    DIR *addon = child_directory(fd);
+    if (!addon)
+        return -1;
+    fd = child_path(file, path, "ac.pkg") ? find_entry(addon, file, "ac.pkg", false) : -1;
+    closedir(addon);
     return fd;
 }
 
 static int open_package(const char *root, const char *id, const char *name, bool dlc)
 {
-    int directory = open_title(root, id);
-    if (directory < 0)
+    char title_path[PATH_MAX];
+    DIR *dir = open_title(root, id, title_path);
+    if (!dir)
         return -1;
-    int fd = dlc ? open_dlc(directory, name) : open_regular(directory, name);
-    close(directory);
+    int fd = -1;
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL) {
+        if (strcmp(entry->d_name, name) == 0) {
+            fd = open_package_entry(dir, entry, title_path, dlc);
+            break;
+        }
+    }
+    closedir(dir);
     return fd;
 }
 
@@ -118,21 +178,17 @@ static int list_entry(sb_Stream *stream, bool catalog, const char *id,
 
 static int list_addons(sb_Stream *stream, bool catalog, const char *root, const char *id, bool dlc)
 {
-    int fd = open_title(root, id);
-    if (fd < 0)
+    char title_path[PATH_MAX];
+    DIR *directory = open_title(root, id, title_path);
+    if (!directory)
         return SB_ESUCCESS;
-    DIR *directory = fdopendir(fd);
-    if (!directory) {
-        close(fd);
-        return SB_ESUCCESS;
-    }
     int result = SB_ESUCCESS;
     struct dirent *entry;
     while ((entry = readdir(directory)) != NULL) {
         const char *name = entry->d_name;
         if (!(dlc ? safe_component(name) : pkg_name(name)))
             continue;
-        int package = dlc ? open_dlc(fd, name) : open_regular(fd, name);
+        int package = open_package_entry(directory, entry, title_path, dlc);
         if (package < 0)
             continue;
         close(package);
@@ -256,39 +312,67 @@ static int serve_packages(sb_Event *event, const struct console_share *share)
     }
 
     FILE *list = fopen(share->allowlist, "r");
-    if (!list)
-        goto not_found;
-    if (index || catalog) {
-        sb_send_header(stream, "Content-Type",
-                       catalog ? "text/plain; charset=utf-8" : "text/html; charset=utf-8");
-        if (head) {
+    if (!list && errno != ENOENT)
+        return sb_send_status(stream, 500, "Cannot read package list");
+
+    if (!index && !catalog) {
+        if (list) {
+            char id[10];
+            bool allowed = false;
+            while (next_id(list, id)) {
+                if (!strcmp(wanted, id)) {
+                    allowed = true;
+                    break;
+                }
+            }
             fclose(list);
-            return SB_RES_OK;
+            if (!allowed)
+                goto not_found;
         }
+        int fd = open_package(root, wanted, name, dlc);
+        if (fd < 0)
+            goto not_found;
+        char filename[288];
+        if (dlc)
+            snprintf(filename, sizeof(filename), "%s.dlc.%s.pkg", wanted, name);
+        else if (patch)
+            snprintf(filename, sizeof(filename), "%s.%s", wanted, name);
+        else
+            snprintf(filename, sizeof(filename), "%s.pkg", wanted);
+        return send_package(stream, fd, filename, head);
+    }
+
+    DIR *apps = open_root(share->root);
+    if (!apps) {
+        if (list)
+            fclose(list);
+        return sb_send_status(stream, 503, "Cannot read installed games");
+    }
+    sb_send_header(stream, "Content-Type",
+                   catalog ? "text/plain; charset=utf-8" : "text/html; charset=utf-8");
+    if (!head)
         sb_writef(stream, catalog ? "rpi-ps4-packages-v1\n" :
                   "<!doctype html><title>PS4 package downloads</title>"
                   "<h1>PS4 package downloads</h1><ul>");
-    }
-
-    char id[10];
-    while (next_id(list, id)) {
-        if (!index && !catalog) {
-            if (strcmp(wanted, id) != 0)
+    int result = SB_RES_OK;
+    char listed[10];
+    while (!head) {
+        const char *id = listed;
+        if (list) {
+            if (!next_id(list, listed))
+                break;
+        } else {
+            errno = 0;
+            struct dirent *entry = readdir(apps);
+            if (!entry) {
+                if (errno)
+                    result = SB_RES_CLOSE;
+                break;
+            }
+            id = entry->d_name;
+            if (!title_id(id))
                 continue;
-            fclose(list);
-            int fd = open_package(root, id, name, dlc);
-            if (fd < 0)
-                goto not_found;
-            char filename[288];
-            if (dlc)
-                snprintf(filename, sizeof(filename), "%s.dlc.%s.pkg", id, name);
-            else if (patch)
-                snprintf(filename, sizeof(filename), "%s.%s", id, name);
-            else
-                snprintf(filename, sizeof(filename), "%s.pkg", id);
-            return send_package(stream, fd, filename, head);
         }
-
         int fd = open_package(share->root, id, "app.pkg", false);
         if (fd < 0)
             continue;
@@ -296,11 +380,18 @@ static int serve_packages(sb_Event *event, const struct console_share *share)
         if (list_entry(stream, catalog, id, "base", NULL) != SB_ESUCCESS ||
             list_addons(stream, catalog, share->patch_root, id, false) != SB_ESUCCESS ||
             list_addons(stream, catalog, share->dlc_root, id, true) != SB_ESUCCESS) {
-            fclose(list);
-            return SB_RES_CLOSE;
+            result = SB_RES_CLOSE;
+            break;
         }
     }
-    fclose(list);
+    if (list) {
+        if (ferror(list))
+            result = SB_RES_CLOSE;
+        fclose(list);
+    }
+    closedir(apps);
+    if (head || result != SB_RES_OK)
+        return result;
     if (index)
         return sb_writef(stream, "</ul>");
     if (catalog)
@@ -310,49 +401,27 @@ not_found:
     return SB_RES_OK;
 }
 
-static pthread_once_t power_once = PTHREAD_ONCE_INIT;
-static int (*request_power_off)(int);
-static int (*request_reboot)(int);
-
-static void load_power_service(void)
-{
-    const char *modules[] = {
-        "/system/common/lib/libSceSystemServicePowerControl.sprx",
-        "/system/common/lib/libSceSystemService.sprx"
-    };
-    for (size_t i = 0; i < sizeof(modules) / sizeof(modules[0]); ++i) {
-        int module = (int)sceKernelLoadStartModule(modules[i], 0, NULL, 0, NULL, NULL);
-        if (module < 0)
-            continue;
-        if (!request_power_off &&
-            sceKernelDlsym(module, "sceSystemServiceRequestPowerOff", (void **)&request_power_off) != 0)
-            request_power_off = NULL;
-        if (!request_reboot &&
-            sceKernelDlsym(module, "sceSystemServiceRequestReboot", (void **)&request_reboot) != 0)
-            request_reboot = NULL;
-        if (request_power_off && request_reboot)
-            return;
-    }
-}
+/* OpenOrbis exposes these through the PowerControl library interface of
+   libSceSystemService. The console has a single SystemService module. */
+extern int sceSystemServiceRequestPowerOff(void);
+extern int sceSystemServiceRequestReboot(void);
 
 static int ps4_power(bool restart)
 {
-    pthread_once(&power_once, load_power_service);
-    int (*request)(int) = restart ? request_reboot : request_power_off;
-    return request ? request(0) : -1;
+    return restart ? sceSystemServiceRequestReboot() : sceSystemServiceRequestPowerOff();
 }
 
 bool console_share_handle(sb_Event *event, const struct console_share *share, int *result)
 {
     static const struct console_share default_share = {
         "/user/app", "/user/patch", "/user/addcont",
-        "/data/rpi-downloads.txt", "/data/rpi-power-host", ps4_power
+        "/data/rpi-downloads.txt", ps4_power
     };
     if (event->type != SB_EV_REQUEST)
         return false;
     if (!share)
         share = &default_share;
-    if (power_api_handle(event, share->controller_path, share->power)) {
+    if (power_api_handle(event, share->power)) {
         *result = SB_RES_OK;
         return true;
     }
