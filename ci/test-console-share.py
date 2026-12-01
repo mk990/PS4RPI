@@ -1,6 +1,8 @@
 """Test PS4 package downloads and remote power routes over real HTTP sockets."""
 import http.client
 from pathlib import Path
+import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -88,6 +90,28 @@ with tempfile.TemporaryDirectory() as temp:
             assert request("HEAD", "/api/packages")[::2] == (200, b"")
             for path in ("/CUSA00003", "/CUSA00004", "/CUSA00001/patch/patch2.pkg"):
                 assert request("GET", path)[0] == 404
+
+            # Keep the package larger than the socket buffers so cancellation
+            # happens while the server is still sending it.
+            package_size = 16 * 1024 * 1024
+            with (apps / "CUSA00001/app.pkg").open("r+b") as package:
+                package.truncate(package_size)
+            for _ in range(40):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+                try:
+                    conn.connect()
+                    conn.sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER,
+                                         struct.pack("ii", 1, 0))
+                    conn.request("GET", "/CUSA00001")
+                    with conn.getresponse() as response:
+                        assert response.status == 200 and response.read(8) == data[:8]
+                finally:
+                    conn.close()
+            assert b"/CUSA00001" in request("GET", "/")[2]
+            status, headers, body = request("GET", "/CUSA00001", {"Range": "bytes=8-20"})
+            assert status == 206 and headers["Content-Range"] == f"bytes 8-20/{package_size}"
+            assert body == data[8:21]
+
             apps.rename(folder / "unavailable")
             assert request("GET", "/api/packages")[0] == 503
             assert process.poll() is None

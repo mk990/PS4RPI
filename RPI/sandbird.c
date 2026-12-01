@@ -520,9 +520,15 @@ handle_request:
 
 static ssize_t sb_send_pending(sb_Stream *st) {
   int64_t deadline = 0;
+#if defined(__FreeBSD__)
+  /* OpenOrbis exposes Linux values for these flags, but send uses the
+     FreeBSD kernel ABI. A canceled download must return EPIPE safely. */
+  const int flags = 0x80 /* MSG_DONTWAIT */ | 0x20000 /* MSG_NOSIGNAL */;
+#else
   int flags = MSG_DONTWAIT;
 #ifdef MSG_NOSIGNAL
   flags |= MSG_NOSIGNAL;
+#endif
 #endif
   for (;;) {
     ssize_t sent = send(st->sockfd, st->send_buf.s, st->send_buf.len, flags);

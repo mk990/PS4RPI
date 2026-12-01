@@ -247,6 +247,21 @@ int main(void) {
     close(idle);
 
     server = make_server();
+    /* A write to a shut-down socket deterministically raises SIGPIPE. */
+    int canceled[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, canceled) == 0);
+    sb_Stream* broken = sb_stream_new(server, canceled[0]);
+    assert(broken);
+    const char* get = "GET / HTTP/1.1\r\n\r\n";
+    assert(write(canceled[1], get, strlen(get)) == (ssize_t)strlen(get));
+    assert(shutdown(canceled[0], SHUT_WR) == 0);
+    sb_stream_link(broken);
+    pthread_t worker;
+    assert(pthread_create(&worker, NULL, conn_thread, broken) == 0);
+    assert(pthread_join(worker, NULL) == 0 && active(server) == 0);
+    close(canceled[1]);
+    request(server, get, 1);
+
     int clients[MAX_CONNECTIONS + 1];
     for (size_t i = 0; i < sizeof(clients) / sizeof(*clients); i++) clients[i] = connect_client(server);
     assert(sb_poll_server(server) == SB_RES_OK && active(server) <= MAX_CONNECTIONS);
